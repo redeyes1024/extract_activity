@@ -5,7 +5,7 @@ import csv
 import re
 import sys
 from collections import Counter
-from configparser import ConfigParser
+from configparser import Error as ConfigError
 from dataclasses import dataclass, field
 from datetime import datetime
 from decimal import Decimal
@@ -13,6 +13,11 @@ from pathlib import Path
 from tempfile import NamedTemporaryFile
 
 import pdfplumber
+
+if __package__:
+    from .configuration import GRANTS, Settings, load_config, normalized
+else:
+    from configuration import GRANTS, Settings, load_config, normalized
 
 
 def project_paths():
@@ -28,27 +33,31 @@ def project_paths():
     return root, root / "config" / "config.ini"
 
 
-def load_config(config_path):
-    config = ConfigParser()
-    config.optionxform = str
-    # A fresh checkout can run tests with the example's empty account map.
-    path = config_path if config_path.exists() else config_path.with_name("config.example.ini")
-    if not path.is_file():
-        raise FileNotFoundError(f"Missing configuration: {config_path}")
-    with path.open(encoding="utf-8") as file:
-        config.read_file(file)
-    return config
-
-
 PROJECT_ROOT, CONFIG_PATH = project_paths()
-config = load_config(CONFIG_PATH)
-INPUT_DIR = PROJECT_ROOT / config.get("paths", "input_dir")
-OUTPUT_CSV = PROJECT_ROOT / config.get("paths", "output_csv")
-ACTION_MAP = dict(config.items("actions"))
-ACCOUNT_MAP = dict(config.items("accounts"))
-REINVEST_TRANSFER_ACCOUNT = config.get("transfer_accounts", "reinvest")
-CASH_SUFFIX = config.get("transfer_accounts", "cash_suffix")
-RESP_GRANT = config.get("governement_grants", "RESP")
+
+
+def apply_config(config):
+    global ACCOUNT_MAP, ACTION_MAP, REINVEST_TRANSFER_ACCOUNT, CASH_SUFFIX, RESP_GRANT
+    global FUND_GRANTS, CONFIG_ERROR
+    # Resolve the whole configuration before replacing the active mappings.
+    (ACCOUNT_MAP, ACTION_MAP, REINVEST_TRANSFER_ACCOUNT, CASH_SUFFIX, RESP_GRANT, FUND_GRANTS) = (
+        dict(config.items("accounts")), dict(config.items("actions")),
+        config.get("transfer_accounts", "reinvest"), config.get("transfer_accounts", "cash_suffix"),
+        config.get(GRANTS, "RESP"), config.getboolean(GRANTS, "fund_grants", fallback=True),
+    )
+    CONFIG_ERROR = ""
+
+
+def edit_settings():
+    return Settings(CONFIG_PATH, apply_config)
+
+
+try:
+    apply_config(load_config(CONFIG_PATH))
+except (OSError, ConfigError, ValueError) as error:
+    CONFIG_ERROR = f"Check {CONFIG_PATH}: {error}"
+    ACCOUNT_MAP = {}
+
 
 # Keep the historical spelling and order for saved GnuCash import mappings.
 COLUMNS = [
@@ -68,10 +77,6 @@ BALANCE_RE = re.compile(r"(opening|closing)\s*balance\s+(.+)", re.I)
 GRANT_RE = re.compile(r"(grant|pgqc)(?:\s*-\s*\d+)?", re.I)
 MUTUAL_TITLE = "yourinvestmentactivitywithroyalmutualfundsinc."
 SAVINGS_TITLE = "yoursavingsdepositactivity"
-
-
-def normalized(text):
-    return re.sub(r"[\s-]+", "", text).casefold()
 
 
 def match_action(description: str) -> str:
@@ -145,7 +150,7 @@ def parse_transaction(date, rest, position):
             raise ValueError("Negative fund balance")
     transfer = REINVEST_TRANSFER_ACCOUNT if action == "Reinvest" else position.cash
     accounts = [position.account, transfer]
-    if position.code and GRANT_RE.fullmatch(description):
+    if FUND_GRANTS and position.code and GRANT_RE.fullmatch(description):
         accounts.append(RESP_GRANT)
     if len(set(accounts)) != len(accounts) or any(
         not part.strip() for account in accounts for part in account.split(":")
@@ -170,7 +175,7 @@ def parse_transaction(date, rest, position):
 def export_rows(record, source):
     description = f"{record['Description']} src = {source}"
     yield {**record, "Description": description}
-    if record["Fund code"] and GRANT_RE.fullmatch(record["Description"]):
+    if FUND_GRANTS and record["Fund code"] and GRANT_RE.fullmatch(record["Description"]):
         # The funding entry and its purchase must be kept or skipped together.
         yield {
             "Date": record["Date"],
@@ -388,58 +393,111 @@ def write_csv(path, columns, records):
         temp.unlink(missing_ok=True)
 
 
-def main(check_only=False):
-    if not ACCOUNT_MAP:
-        print(f"Configure [accounts] in {CONFIG_PATH} using config.example.ini as a guide.",
-              file=sys.stderr)
-        return 1
-    input_dir = Path(INPUT_DIR)
-    output = Path(OUTPUT_CSV)
-    report = output.with_name(f"{output.stem}_reconciliation.csv")
-    if not input_dir.is_dir():
-        print(f"Input folder not found: {input_dir.resolve()}", file=sys.stderr)
-        return 1
-    files = sorted(p for p in input_dir.iterdir() if p.is_file() and p.suffix.lower() == ".pdf")
-    if not files:
-        print("No PDF files found. No files written.", file=sys.stderr)
-        return 1
+@dataclass
+class Batch:
+    """A preview, held in memory until the user chooses a destination."""
 
-    rows, checks, seen = [], [], {}
-    for path in files:
-        print(f"Processing: {path}")
+    files: list[Path]
+    rows: list[dict] = field(default_factory=list)
+    checks: list[dict] = field(default_factory=list)
+    errors: dict[Path, str] = field(default_factory=dict)
+
+    @property
+    def duplicates(self):
+        return sum(check.get("Duplicates skipped", 0) for check in self.checks)
+
+    def save(self, path, *, report=False, allow_partial=False):
+        path = Path(path)
+        if path.suffix.lower() != ".csv" or path.resolve() in self.files:
+            raise ValueError("Choose a CSV file, separate from your statement PDFs.")
+        if not report:
+            if self.errors and not allow_partial:
+                raise ValueError("Some statements failed validation. Review the errors first.")
+            if not self.rows:
+                raise ValueError("No transactions to export.")
+        write_csv(path, REPORT_COLUMNS if report else COLUMNS,
+                  self.checks if report else self.rows)
+
+
+def process_files(paths, progress=None):
+    """Reconcile each selected PDF independently without reading or writing a directory."""
+    files = sorted({Path(path).absolute() for path in paths},
+                   key=lambda path: (path.name, str(path)))
+    batch = Batch(files)
+    seen = {}
+    for index, path in enumerate(files, 1):
+        if progress:
+            progress(index, len(files), path)
         try:
-            positions = read_statement(path)
+            if CONFIG_ERROR or not ACCOUNT_MAP:
+                raise ValueError(CONFIG_ERROR or f"Configure [accounts] in {CONFIG_PATH}.")
+            if path.suffix.lower() != ".pdf":
+                raise ValueError("Select a PDF statement.")
+            # Commit a file's deduplication state only if every balance passes.
+            # Otherwise a failed file could hide trades from a later valid copy.
+            candidate_seen = seen.copy()
+            rows, checks = [], []
+            for position in read_statement(path):
+                new_rows, check = reconcile(position, candidate_seen)
+                rows.extend(new_rows)
+                checks.append(check)
         except Exception as exc:
-            checks.append({"Source PDF": path.name, "Status": "ERROR", "Details": str(exc)})
+            message = str(exc).strip() or type(exc).__name__
+            batch.errors[path] = message
+            batch.checks.append({"Source PDF": path.name, "Status": "ERROR", "Details": message})
             continue
-        for position in positions:
-            new_rows, check = reconcile(position, seen)
-            rows.extend(new_rows)
-            checks.append(check)
 
-    write_csv(report, REPORT_COLUMNS, checks)
-    skipped = sum(check.get("Duplicates skipped", 0) for check in checks)
-    print(f"Reconciliation: {report}. Skipped {skipped} duplicate transaction(s).")
-    failures = [check for check in checks if check["Status"] != "OK"]
-    if failures:
-        for check in failures:
-            print(f"{check['Source PDF']}: {check['Status']} - {check['Details']}", file=sys.stderr)
-        print("Validation failed. No import CSV written. Do not import an old CSV.", file=sys.stderr)
+        batch.checks.extend(checks)
+        failures = [f"{check['Account']}: {check['Details']}"
+                    for check in checks if check["Status"] != "OK"]
+        if failures:
+            batch.errors[path] = "\n".join(failures)
+        else:
+            seen = candidate_seen
+            batch.rows.extend(rows)
+    return batch
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("files", type=Path, nargs="*", help="PDF files, or omit to open the desktop app")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--check", action="store_true", help="Check PDFs without saving transactions")
+    mode.add_argument("-o", "--output", type=Path, help="Destination for the GnuCash CSV")
+    parser.add_argument("--report", type=Path, help="Optional destination for the reconciliation CSV")
+    args = parser.parse_args(argv)
+    if not args.files:
+        if args.check or args.output or args.report:
+            parser.error("Select one or more PDF files for command-line processing")
+        if __package__:
+            from .desktop import launch
+        else:
+            from desktop import launch
+        return launch(process_files, edit_settings)
+
+    if args.output and args.report and args.output.resolve() == args.report.resolve():
+        parser.error("Choose different files for the transactions and report")
+    batch = process_files(args.files)
+    try:
+        if args.report:
+            batch.save(args.report, report=True)
+        if batch.errors:
+            for path, error in batch.errors.items():
+                print(f"{path}: {error}", file=sys.stderr)
+            print("Validation failed. No import CSV written.", file=sys.stderr)
+            return 1
+        print(f"All {len(batch.checks)} balances matched. {len(batch.rows)} import rows. "
+              f"Skipped {batch.duplicates} duplicates.")
+        if args.output and batch.rows:
+            batch.save(args.output)
+            print(f"Saved transactions to {args.output}")
+        elif not batch.rows:
+            print("No transactions to export. No import CSV written.")
+    except (OSError, ValueError, csv.Error) as exc:
+        print(f"Could not save CSV: {exc}", file=sys.stderr)
         return 1
-    if check_only:
-        print(f"All {len(checks)} balances matched. {len(rows)} import rows. Import CSV unchanged.")
-        return 0
-    if not rows:
-        print("No transactions to export. Any previous import CSV is unchanged.")
-        return 0
-
-    write_csv(output, COLUMNS, rows)
-    print(f"Done. Saved {len(rows)} rows to {output}. All {len(checks)} balances matched.")
     return 0
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--check", action="store_true",
-                        help="Write the reconciliation report only, leaving the import CSV unchanged")
-    sys.exit(main(check_only=parser.parse_args().check))
+    sys.exit(main())

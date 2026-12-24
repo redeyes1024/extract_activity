@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="156" height="110" viewBox="0 0 156 110">
+  <ellipse cx="79" cy="97" rx="55" ry="5" fill="#e5efed"/>
+  <g stroke-linejoin="round" stroke-linecap="round">
+    <path d="M33 85a47 47 0 1 1 92 0" fill="#f1f8f6"/>
+    <g transform="rotate(-13 64 55)">
+      <rect x="33" y="23" width="56" height="68" rx="6" fill="#d2eee6" stroke="#65af9d" stroke-width="1.7"/>
+      <path d="M43 36h24m-24 8h17m-17 8h28" stroke="#65af9d" stroke-width="3"/>
+    </g>
+    <g transform="rotate(9 94 55)">
+      <path d="M67 12h34l14 14v58q0 6-6 6H67q-6 0-6-6V18q0-6 6-6Z" fill="#fff" stroke="#237e72" stroke-width="2"/>
+      <path d="M101 12v11q0 4 4 4h10" fill="#def5ed" stroke="#237e72" stroke-width="2"/>
+      <path d="M73 34h14m-14 8h29m-29 8h29m-29 8h20" stroke="#bbd9d1" stroke-width="3"/>
+      <rect x="71" y="67" width="28" height="13" rx="3" fill="#fbe6df"/>
+      <text x="85" y="77" text-anchor="middle" fill="#a4402a" font-size="9" font-family="sans-serif" font-weight="bold">PDF</text>
+    </g>
+    <circle cx="113" cy="81" r="16" fill="#0b766b" stroke="#fff" stroke-width="3"/>
+    <path d="M113 74v14m-7-7h14" stroke="#fff" stroke-width="2.7"/>
+    <path d="M21 33h8m-4-4v8m102 1h10m-5-5v10" stroke="#72bcaa" stroke-width="2"/>
+    <circle cx="18" cy="69" r="2.5" fill="#93cdbe"/>
+  </g>
+</svg>

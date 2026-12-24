@@ -8,10 +8,8 @@ __pycache__/
 /rbc_parser
 
 # Local accounts, bank statements and generated exports
-/config.ini
-/config/config.ini
-/statements/*
-!/statements/.gitkeep
-/results/*
-!/results/.gitkeep
-*.csv
+*.[iI][nN][iI]
+!/config/config.example.ini
+/archive/
+*.[pP][dD][fF]
+*.[cC][sS][vV]

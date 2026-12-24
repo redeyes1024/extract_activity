@@ -1,7 +1,52 @@
 # RBC investment statements to GnuCash
 
-This script extracts mutual fund and savings deposit transactions from RBC PDF
-statements into one CSV for GnuCash.
+This desktop app turns RBC mutual fund and savings deposit statements into a
+GnuCash CSV. It processes PDFs locally and saves files only when you ask.
+
+## Use the desktop app
+
+Open `dist/rbc_parser` or run `./dist/rbc_parser` from the project directory.
+On first use, open **Settings** in the upper right to add your accounts.
+
+1. The list starts empty. Click **Add PDFs** or drop PDFs onto the table.
+   Add more files at any time before processing. Click **File name** or **Size**
+   to sort, then click again to reverse the order. Select rows and click
+   **Remove** or press Delete to remove them from the list. The PDFs stay on disk.
+2. Click **Process**. Review the **Transactions** and **Reconciliation** tabs.
+   Files that fail validation appear above the tables with their error messages.
+3. Click **Download CSV** and choose where to save the GnuCash import. If any
+   files failed, you can confirm a partial export of the successful files.
+   The button is disabled when there are no valid transactions.
+4. **Save report** saves the reconciliation checks separately. **Back** keeps
+   the file list so you can change the selection and process it again.
+
+The app never scans a folder automatically. PDFs and exports from the old folder
+layout are preserved locally in `archive/`. Select only periods you still need
+to import.
+
+## Settings
+
+| Tab | What you can change |
+| --- | --- |
+| **Accounts** | Add, edit or remove an RBC account number and its full GnuCash parent path, such as `Assets:Investments:TFSA`. Use **Show account numbers** to reveal the digits. |
+| **Transaction actions** | Add or edit an RBC activity label and choose **Buy**, **Reinvest** or **Withdraw**. Equivalent labels such as `IncomeReinvested` and `Income Reinvested` share a dropdown. |
+| **Transfers & grants** | Set the cash subaccount name, reinvestment income account and RESP grant income account. Clear the matching deposit checkbox if you already record grant deposits in GnuCash. |
+
+**Save changes** validates the entries and writes the private `config.ini`
+shown at the bottom of the page. Your PDF list stays in place. Click **Process**
+to refresh the preview with the new settings. **Cancel** returns to the previous
+screen without changing the file. If another editor changed the file while
+Settings was open, cancel and reopen Settings to load the latest values.
+
+### Back up and restore settings
+
+- **Back up** copies the last saved configuration to an `.ini` file you choose.
+  Save any edits first if you want to include them. Keep the backup private
+  because it contains your account numbers in plain text.
+- **Restore** opens a backup for review, even on a new installation or if
+  `config.ini` is damaged. Review the accounts, actions and transfers, then
+  click **Save changes** to replace the current configuration. **Cancel**
+  leaves it unchanged.
 
 ## Why the import happens in two steps
 
@@ -19,10 +64,8 @@ The second import leaves the original chequing transfer in place.
 
 ```text
 config/       Local config.ini and a shareable config.example.ini
-src/          Python extractor
+src/          Python extractor, GTK interface and assets
 tests/        Automated tests using fictional accounts
-statements/   Input PDFs from RBC
-results/      GnuCash import CSV and reconciliation report
 packaging/    PyInstaller build specification
 build/        Generated build files
 dist/         Built Linux executable
@@ -30,39 +73,30 @@ dist/         Built Linux executable
 
 Git ignores local settings, statement PDFs, results and build outputs.
 
-## One-time setup
+## Run from source
 
-Run these commands once from the project directory with Python 3.10 or newer.
+The desktop interface uses GTK 3 and PyGObject. On Linux Mint or Ubuntu, install
+the system bindings and make them available to the Python 3.10+ environment.
 
 ```bash
-python3 -m venv .venv
+sudo apt install python3-venv python3-gi gir1.2-gtk-3.0 librsvg2-common
+python3 -m venv --system-site-packages .venv
 .venv/bin/python -m pip install -r requirements.txt
-cp -n config/config.example.ini config/config.ini
-```
-
-In `config/config.ini`, map each RBC account number under `[accounts]` to its
-full GnuCash parent account path. Check the cash suffix and income accounts
-under `[transfer_accounts]` and `[governement_grants]`. Relative paths in
-`[paths]` start at the project root, regardless of the working directory.
-
-## Run the extractor
-
-Put text-readable RBC PDFs for periods you have yet to import in `statements/`.
-Preview the batch to write `results/rbc_activity_extract_reconciliation.csv`
-without changing the import CSV.
-
-```bash
-.venv/bin/python src/extract_rbc_activity.py --check
-```
-
-Run the following command to repeat the checks and export.
-
-```bash
 .venv/bin/python src/extract_rbc_activity.py
 ```
 
-Import only `results/rbc_activity_extract.csv` after the script prints
-`Done. Saved`. An error or an empty batch leaves any previous CSV in place.
+If `config/config.ini` is missing, Settings starts from `config/config.example.ini`.
+Saving creates your private file. The example contains no personal account numbers.
+
+## Optional command line
+
+Supply individual files and explicit output paths. A command-line export stops
+if any file fails. You can still save the report to review errors.
+
+```bash
+./dist/rbc_parser --check statement.pdf
+./dist/rbc_parser --output transactions.csv --report balances.csv first.pdf second.pdf
+```
 
 ## Read the reconciliation report
 
@@ -74,7 +108,7 @@ units. For savings, it adds signed dollar amounts to the opening balance.
 Only `OK` rows pass. `MISMATCH` means a running or closing balance disagrees,
 `INCOMPLETE` means a balance is missing, and `ERROR` means a PDF or transaction
 could not be read or validated. Check `Details` and correct the problem before
-rerunning. Any failure blocks the whole import CSV.
+rerunning. A failed balance excludes every transaction from that PDF.
 
 Overlapping PDFs are checked separately. The export includes each matching
 transaction once per batch, keeping the first copy in filename order.
@@ -89,8 +123,9 @@ event. The script has no history of earlier GnuCash imports.
   of each transaction. Purchases draw from `:Cash` and withdrawals return money there.
 - `Value` is dollars, `Price` is dollars per unit, and `Amount` is units traded.
   `SavingsDeposit` is a separate subaccount with no price or units.
-- Reinvestments use `Income:Dividends`. RESP grants (`Grant` or `PGQC`) produce
-  two rows, one funding `Cash` from `Income:Education Grant` and one buying units.
+- By default, reinvestments use `Income:Dividends`. RESP grants (`Grant` or `PGQC`)
+  produce a purchase and a matching deposit from `Income:Education Grant` to
+  `Cash`. Disabling the matching deposit keeps the purchase.
 - Compare rows with the PDF named in `Description`. The script uses the full
   activity label in `[actions]`, ignoring spaces, hyphens and capitalization.
   It excludes balance lines, record-date holdings and returns of capital from
@@ -98,16 +133,16 @@ event. The script has no history of earlier GnuCash imports.
 
 ## Tests and optional Linux build
 
-Run the automated tests from the project root with `.venv/bin/python -m unittest -v`.
+Run `.venv/bin/python -m unittest -v` from the project root. The offscreen GTK tests
+require a desktop display and are skipped on headless systems.
 
-To build and check the standalone executable, run the following commands.
+To build and open the Linux executable, run the following commands.
 
 ```bash
 .venv/bin/python -m pip install pyinstaller
 .venv/bin/python -m PyInstaller packaging/rbc_parser.spec
-./dist/rbc_parser --check
+./dist/rbc_parser
 ```
 
-The executable in `dist/` shares the project's configuration and folders.
-For a standalone copy, place `config.ini` beside the executable. That file
-takes priority and relative paths start in the executable's directory.
+The executable in `dist/` uses `config/config.ini`. For a standalone copy,
+place your private `config.ini` beside the executable. That file takes priority.

@@ -2,15 +2,7 @@
     "version": "0.2.0",
     "configurations": [
         {
-            "name": "RBC: Check statements",
-            "type": "debugpy",
-            "request": "launch",
-            "program": "${workspaceFolder}/src/extract_rbc_activity.py",
-            "args": ["--check"],
-            "console": "integratedTerminal"
-        },
-        {
-            "name": "RBC: Export transactions",
+            "name": "RBC: Open statement extractor",
             "type": "debugpy",
             "request": "launch",
             "program": "${workspaceFolder}/src/extract_rbc_activity.py",

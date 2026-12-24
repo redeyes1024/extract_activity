@@ -1,0 +1,92 @@
+.extractor {
+    background: #f5f7f9;
+    color: #192f3b;
+    font-family: "Ubuntu Sans", "Noto Sans", sans-serif;
+    font-size: 14px;
+}
+.extractor .bar { background: #fff; border-bottom: 1px solid #dae2e6; padding: 17px 32px; }
+.extractor .brand { font-size: 18px; font-weight: 700; letter-spacing: -0.35px; }
+.extractor .step { color: #74818e; font-size: 13px; font-weight: 500; }
+.extractor .step.active { color: #086d61; font-weight: 700; }
+.extractor .number {
+    background: #edf1f4; color: #667583; font-size: 12px; font-weight: 700;
+    min-width: 24px; min-height: 24px; border-radius: 12px;
+}
+.extractor .active .number { background: #0b766b; color: white; }
+.extractor .divider { background: #d5dfe3; min-width: 30px; min-height: 1px; }
+.extractor .body { padding: 27px 32px 23px; }
+.extractor .title { font-weight: 700; font-size: 26px; letter-spacing: -0.65px; }
+.extractor .subtitle { color: #556775; font-size: 14px; }
+.extractor .empty-title { color: #203947; font-weight: 700; font-size: 19px; }
+.extractor .muted { color: #5e6f7d; font-size: 13px; }
+.extractor button.action {
+    color: #2a404e; background: #fff; border: 1px solid #cdd8df;
+    min-height: 38px; border-radius: 7px; padding: 0 16px;
+    box-shadow: 0 1px 2px rgba(20,41,47,0.045);
+    font-size: 14px; font-weight: 600; text-shadow: none; -gtk-icon-shadow: none;
+}
+.extractor button.action:hover { background: #f0f6f5; border-color: #98b9b3; }
+.extractor button.action:active { background: #e1eeeb; }
+.extractor button.action:disabled { color: #8a99a3; background: #f1f4f6; border-color: #dce3e7; box-shadow: none; }
+.extractor button.primary { color: #fff; background: #0b766b; border-color: #0b766b; }
+.extractor button.primary:hover { color: #fff; background: #08665c; border-color: #08665c; }
+.extractor button.primary:active { background: #05534c; }
+.extractor button.primary:disabled { background: #cbd7da; color: #f9fbfc; border-color: #cbd7da; }
+.extractor button.next { min-width: 108px; min-height: 42px; }
+.extractor .panel { border: 1px solid #d6e0e5; border-radius: 9px; background: #fff; padding: 1px; }
+.extractor .panel:drop(active) { border-color: #0b766b; }
+.extractor treeview.view {
+    color: #233d4c; background: white; border-color: #eaf0f2;
+    font-size: 14px; -GtkTreeView-horizontal-separator: 14; -GtkTreeView-vertical-separator: 1;
+}
+.extractor treeview.view:hover { background: #f3faf8; }
+.extractor treeview.view:selected { color: #064e46; background: #d6f1e9; }
+.extractor treeview.view header button {
+    color: #475c6b; background: #f7f9fb; font-weight: 600; font-size: 13px;
+    padding: 10px 12px; border: none; border-bottom: 1px solid #dfe7eb;
+    border-right: 1px solid #e7edf0; border-radius: 0; box-shadow: none;
+    text-shadow: none;
+}
+.extractor treeview.view header button:hover { color: #0a6359; background: #edf5f4; }
+.extractor .footnote { color: #4e6270; font-weight: 500; font-size: 14px; }
+.extractor notebook, .extractor notebook > stack { background: white; border: none; }
+.extractor notebook > header { background: white; border: none; box-shadow: none; padding: 0 8px; }
+.extractor notebook > header > tabs > tab {
+    color: #59707c; background: none; font-size: 14px; font-weight: 600;
+    padding: 12px 13px; margin: 0 4px; border: none; box-shadow: none;
+}
+.extractor notebook > header > tabs > tab:checked { color: #086d61; box-shadow: inset 0 -3px #0b766b; }
+.extractor .problems { background: #fff6ef; border: 1px solid #f2cca9; border-radius: 8px; padding: 12px 16px; }
+.extractor .problem-title { color: #963d15; font-size: 14px; font-weight: 700; }
+.extractor .problem-text { color: #733617; font-size: 13px; }
+.extractor .success { color: #076d60; font-size: 13px; }
+.extractor spinner { color: #0b766b; }
+
+.extractor button.settings-button {
+    min-height: 32px; padding: 0 11px; margin-left: 12px; font-size: 13px;
+    border-color: #dde5e8; box-shadow: none;
+}
+.extractor .settings-tab { padding: 18px 22px 20px; }
+.extractor .settings notebook > header { border-bottom: 1px solid #dce5e9; }
+.extractor .settings notebook > header > tabs > tab { padding: 14px 13px; }
+.extractor .settings .field-title { color: #354f5f; font-weight: 600; font-size: 13px; }
+.extractor .settings .section-title { font-size: 17px; font-weight: 700; color: #203947; }
+.extractor .settings entry, .extractor .settings combobox button {
+    min-height: 36px; padding: 0 11px; color: #213c4a; background: #fff;
+    border: 1px solid #cdd8df; border-radius: 6px; box-shadow: none; text-shadow: none;
+}
+.extractor .settings entry:focus, .extractor .settings combobox button:focus {
+    border-color: #0b766b; box-shadow: inset 0 0 0 1px #0b766b;
+}
+.extractor .settings entry:disabled { color: #8b99a4; background: #f3f6f7; }
+.extractor .settings entry.invalid, .extractor .settings combobox.invalid button {
+    border-color: #b6462b; box-shadow: inset 0 0 0 1px #b6462b;
+}
+.extractor .settings checkbutton { color: #324e5d; font-size: 14px; }
+.extractor .settings checkbutton check { margin-right: 7px; }
+.extractor .settings checkbutton check:checked { background-color: #0b766b; border-color: #0b766b; }
+.extractor .settings button.remove-row {
+    min-width: 32px; padding: 0 3px; color: #637888; background: transparent; border: none;
+    box-shadow: none; -gtk-icon-shadow: none;
+}
+.extractor .settings button.remove-row:hover { background: #fff0e8; color: #ad3a22; }

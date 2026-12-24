@@ -1,14 +1,20 @@
 # -*- mode: python ; coding: utf-8 -*-
+import sysconfig
+from pathlib import Path
 
+# Mint requests this optional module even when GTK runs from a PyInstaller bundle.
+gtk_modules = Path(sysconfig.get_config_var('LIBDIR')) / 'gtk-3.0' / 'modules'
+xapp = gtk_modules / 'libxapp-gtk3-module.so'
 
 a = Analysis(
     ['../src/extract_rbc_activity.py'],
     pathex=[],
-    binaries=[],
-    datas=[],
+    binaries=[(str(xapp), 'modules')] if xapp.is_file() else [],
+    datas=[('../src/assets', 'assets'), ('../config/config.example.ini', 'config')],
     hiddenimports=[],
     hookspath=[],
-    hooksconfig={},
+    hooksconfig={'gi': {'icons': ['Adwaita'], 'themes': [], 'languages': ['en'],
+                        'module-versions': {'Gtk': '3.0', 'Gdk': '3.0'}}},
     runtime_hooks=[],
     excludes=[],
     noarchive=False,

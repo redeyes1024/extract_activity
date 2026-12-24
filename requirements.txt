@@ -1,1 +1,2 @@
+# The Linux UI uses system GTK 3 and python3-gi. See README.md for setup.
 pdfplumber

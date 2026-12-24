@@ -1,0 +1,287 @@
+"""Exercise GTK widgets in an offscreen window when a display is available."""
+
+import csv
+import tempfile
+import time
+import unittest
+from pathlib import Path
+from unittest.mock import Mock, patch
+
+from src import desktop as ui
+from src import extract_rbc_activity as app
+from tests.test_extract_rbc_activity import mutual, parse
+
+
+@unittest.skipUnless(ui.Gtk.init_check([])[0], "GTK display unavailable")
+class DesktopTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        ui.apply_style()
+
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.root = Path(directory.name)
+        self.small = self.root / "Zulu & Smith.PDF"
+        self.large = self.root / "alpha.pdf"
+        self.large.write_bytes(b"0" * 20000)
+        self.small.write_bytes(b"0" * 75)
+        self.window = ui.Gtk.OffscreenWindow()
+        self.window.set_size_request(960, 620)
+        self.addCleanup(self.window.destroy)
+        self.config = self.root / "settings" / "config.ini"
+        self.panel = ui.Extractor(app.process_files, lambda: app.Settings(self.config, self.applied))
+        self.saved_config = None
+        self.window.add(self.panel)
+        self.window.show()
+
+    def applied(self, config):
+        self.saved_config = config
+
+    def test_select_more_sort_remove_and_keep_original_files(self):
+        panel = self.panel
+        self.assertEqual(len(panel.files), 0)
+        self.assertFalse(panel.process_button.get_sensitive())
+        with patch.object(ui.Gtk, "FileChooserDialog") as chooser:
+            chooser.return_value.run.return_value = ui.Gtk.ResponseType.OK
+            chooser.return_value.get_filenames.return_value = [str(self.small)]
+            panel.add_button.clicked()
+            chooser.return_value.set_select_multiple.assert_called_once_with(True)
+        panel.add_files([self.large, self.small])
+        self.assertEqual([row[0] for row in panel.files], [self.large.name, self.small.name])
+        panel.view.get_column(1).clicked()
+        self.assertEqual([row[1] for row in panel.files], [75, 20000])
+        panel.view.get_column(1).clicked()
+        self.assertEqual([row[1] for row in panel.files], [20000, 75])
+        panel.view.get_column(0).clicked()
+        panel.view.get_column(0).clicked()
+        self.assertEqual(panel.files[0][0], self.small.name)
+        panel.view.get_selection().select_path(0)
+        panel.remove_button.clicked()
+        self.assertEqual([row[0] for row in panel.files], [self.large.name])
+        panel.view.get_selection().select_all()
+        panel.remove_selected()
+        self.assertTrue(panel.empty.get_visible())
+        self.assertFalse(panel.process_button.get_sensitive())
+        self.assertTrue(self.large.exists() and self.small.exists())
+
+    def process(self, *paths):
+        self.panel.add_files(paths)
+        self.panel.process_button.clicked()
+        self.assertTrue(self.panel.busy)
+        deadline = time.monotonic() + 5
+        while self.panel.busy and time.monotonic() < deadline:
+            ui.GLib.MainContext.default().iteration(False)
+            time.sleep(.005)
+        self.assertEqual(self.panel.pages.get_visible_child_name(), "results")
+
+    def test_review_partial_batch_cancel_then_save_and_go_back(self):
+        def read(path):
+            if path == self.small:
+                raise ValueError("Damaged PDF")
+            return parse(mutual(), path.name)
+
+        with patch.dict(app.ACCOUNT_MAP, {"123456789": "Assets:Test"}), \
+             patch.object(app, "read_statement", read):
+            self.process(self.small, self.large)
+        panel = self.panel
+        self.assertEqual(panel.batch.errors, {self.small: "Damaged PDF"})
+        self.assertEqual(len(panel.batch.rows), 1)
+        self.assertTrue(panel.download.get_sensitive())
+        with patch.object(panel, "message", return_value=False) as warning, \
+             patch.object(ui.Gtk, "FileChooserDialog") as chooser:
+            panel.download.clicked()
+            warning.assert_called_once()
+            chooser.assert_not_called()
+        with patch.object(panel, "message", return_value=True), \
+             patch.object(ui.Gtk, "FileChooserDialog") as chooser:
+            chooser.return_value.run.return_value = ui.Gtk.ResponseType.OK
+            chooser.return_value.get_filename.return_value = str(self.root / "export")
+            panel.download.clicked()
+        with (self.root / "export.csv").open() as f:
+            reader = csv.DictReader(f)
+            self.assertEqual(reader.fieldnames, app.COLUMNS)
+            self.assertEqual(len(list(reader)), 1)
+        panel.go_back()
+        self.assertEqual(panel.pages.get_visible_child_name(), "files")
+        self.assertEqual(len(panel.files), 2)
+        self.assertIsNone(panel.batch)
+        self.assertIsNone(panel.pages.get_child_by_name("results"))
+
+    def test_all_failed_disables_download_and_back_allows_retry(self):
+        with patch.object(app, "read_statement", side_effect=ValueError("Missing account")):
+            self.process(self.large)
+        self.assertFalse(self.panel.download.get_sensitive())
+        self.panel.go_back()
+        self.assertTrue(self.panel.process_button.get_sensitive())
+        self.assertEqual(len(list(self.root.iterdir())), 2)
+
+    def test_drop_files_and_save_separate_report(self):
+        data = Mock()
+        data.get_uris.return_value = [self.small.as_uri(), self.large.as_uri()]
+        self.panel.drop_files(None, None, 0, 0, data, 0, 0)
+        self.assertEqual({row[2] for row in self.panel.files}, {str(self.small), str(self.large)})
+        with patch.dict(app.ACCOUNT_MAP, {"123456789": "Assets:Test"}), \
+             patch.object(app, "read_statement", side_effect=lambda path: parse(mutual(), path.name)):
+            self.process()
+        self.assertEqual(self.panel.batch.duplicates, 1)
+        self.assertTrue(self.panel.download.get_sensitive())
+        self.assertEqual(len(list(self.root.iterdir())), 2)
+        report = self.root / "balances.csv"
+        with patch.object(ui.Gtk, "FileChooserDialog") as chooser:
+            chooser.return_value.run.return_value = ui.Gtk.ResponseType.OK
+            chooser.return_value.get_filename.return_value = str(report)
+            self.panel.save(report=True)
+        with report.open() as stream:
+            reader = csv.DictReader(stream)
+            self.assertEqual(reader.fieldnames, app.REPORT_COLUMNS)
+            self.assertEqual([row["Status"] for row in reader], ["OK", "OK"])
+
+    def open_settings(self):
+        self.panel.settings_button.clicked()
+        self.assertEqual(self.panel.pages.get_visible_child_name(), "settings")
+        return self.panel.pages.get_child_by_name("settings")
+
+    def test_settings_controls_save_and_reload(self):
+        panel = self.panel
+        panel.add_files([self.small])
+        editor = self.open_settings()
+        editor.accounts.add_button.clicked()
+        number, parent = editor.accounts.rows[0]
+        self.assertFalse(number.get_visibility())
+        editor.accounts.show_numbers.set_active(True)
+        self.assertTrue(number.get_visibility())
+        number.set_text("123456789")
+        parent.set_text("Assets:TFSA")
+        editor.accounts.add_button.clicked()
+        editor.accounts.grid.get_child_at(2, 2).clicked()
+        self.assertEqual(len(editor.accounts.rows), 1)
+        editor.actions.add_button.clicked()
+        name, choice = editor.actions.rows[-1]
+        name.set_text("New activity")
+        choice.set_active(1)
+        editor.reinvest.set_text("Income:Dividends:New")
+        editor.cash_suffix.set_text("Available")
+        editor.fund_grants.set_active(False)
+        self.assertFalse(editor.grant_account.get_sensitive())
+        editor.save_button.clicked()
+        self.assertEqual(panel.pages.get_visible_child_name(), "files")
+        self.assertIsNotNone(self.saved_config)
+        self.assertEqual(len(panel.files), 1)
+        self.assertEqual(self.saved_config["actions"]["New activity"], "Reinvest")
+        editor = self.open_settings()
+        self.assertFalse(editor.accounts.show_numbers.get_active())
+        self.assertEqual(editor.accounts.values(), [("123456789", "Assets:TFSA")])
+        self.assertEqual(editor.reinvest.get_text(), "Income:Dividends:New")
+        self.assertFalse(editor.fund_grants.get_active())
+        self.assertEqual(editor.cash_suffix.get_text(), "Available")
+        editor.cash_suffix.set_text("Discard")
+        editor.cancel.clicked()
+        self.assertEqual(app.load_config(self.config)["transfer_accounts"]["cash_suffix"], "Available")
+
+    def test_settings_invalid_form_and_cancel_preserve_results(self):
+        with patch.object(app, "read_statement", side_effect=ValueError("Unknown account")):
+            self.process(self.large)
+        previous = self.panel.batch
+        editor = self.open_settings()
+        editor.accounts.add_button.clicked()
+        editor.tabs.set_current_page(2)
+        editor.save_button.clicked()
+        self.assertEqual(editor.tabs.get_current_page(), 0)
+        self.assertEqual(self.panel.pages.get_visible_child_name(), "settings")
+        self.assertIn("6 to 12", editor.status.get_text())
+        self.assertFalse(self.config.exists())
+        editor.cancel.clicked()
+        self.assertEqual(self.panel.pages.get_visible_child_name(), "results")
+        self.assertIs(self.panel.batch, previous)
+        editor = self.open_settings()
+        editor.accounts.add_button.clicked()
+        number, path = editor.accounts.rows[0]
+        number.set_text("123456789")
+        path.set_text("Assets:TFSA")
+        editor.save_button.clicked()
+        self.assertEqual(self.panel.pages.get_visible_child_name(), "files")
+        self.assertIsNone(self.panel.batch)
+        self.assertEqual(len(self.panel.files), 1)
+        self.assertTrue(self.panel.process_button.get_sensitive())
+
+    def make_backup(self):
+        path = self.root / "backup.ini"
+        draft = app.Settings(path, Mock())
+        draft.accounts = [("123456789", "Assets:Saved")]
+        draft.fund_grants = False
+        draft.cash_suffix = "Available"
+        draft.save()
+        return path
+
+    def test_backup_picker_extension_saved_copy_and_overwrite_prompt(self):
+        self.config.parent.mkdir()
+        self.config.write_bytes(self.make_backup().read_bytes())
+        editor = self.open_settings()
+        self.assertTrue(editor.backup_button.get_sensitive())
+        editor.cash_suffix.set_text("Unsaved")
+        dest = self.root / "copy.ini"
+        with patch.object(ui.Gtk, "FileChooserDialog") as chooser, \
+             patch.object(editor, "message", return_value=False) as confirm:
+            dialog = chooser.return_value
+            dialog.run.return_value = ui.Gtk.ResponseType.OK
+            dialog.get_filename.return_value = str(dest.with_suffix(""))
+            editor.backup_button.clicked()
+            self.assertEqual(chooser.call_args.kwargs["action"], ui.Gtk.FileChooserAction.SAVE)
+            self.assertTrue(dialog.set_current_name.call_args.args[0].endswith(".ini"))
+            self.assertEqual(dest.read_bytes(), self.config.read_bytes())
+            dest.write_text("keep")
+            editor.backup_button.clicked()
+            confirm.assert_called_once()
+            self.assertEqual(dest.read_text(), "keep")
+            confirm.return_value = True
+            editor.backup_button.clicked()
+            self.assertEqual(dest.read_bytes(), self.config.read_bytes())
+            self.assertEqual(editor.cash_suffix.get_text(), "Unsaved")
+            self.assertIsNone(self.saved_config)
+
+    def test_restore_picker_review_cancel_and_confirm_unsaved_changes(self):
+        path = self.make_backup()
+        editor = self.open_settings()
+        self.assertFalse(editor.backup_button.get_sensitive())
+        editor.cash_suffix.set_text("My draft")
+        with patch.object(ui.Gtk, "FileChooserDialog") as chooser, \
+             patch.object(editor, "message", return_value=False) as confirm:
+            dialog = chooser.return_value
+            dialog.run.return_value = ui.Gtk.ResponseType.CANCEL
+            editor.restore_button.clicked()
+            self.assertEqual(chooser.call_args.kwargs["action"], ui.Gtk.FileChooserAction.OPEN)
+            confirm.assert_not_called()
+            dialog.run.return_value = ui.Gtk.ResponseType.OK
+            dialog.get_filename.return_value = str(path)
+            editor.restore_button.clicked()
+            confirm.assert_called_once()
+            self.assertEqual(editor.cash_suffix.get_text(), "My draft")
+            confirm.return_value = True
+            editor.restore_button.clicked()
+        self.assertEqual(editor.cash_suffix.get_text(), "Available")
+        self.assertFalse(editor.accounts.rows[0][0].get_visibility())
+        self.assertFalse(editor.fund_grants.get_active())
+        self.assertFalse(self.config.exists())
+        editor.cancel.clicked()
+        self.assertIsNone(self.saved_config)
+        self.assertFalse(self.config.exists())
+
+    def test_restore_from_damaged_configuration_rejects_bad_backup_then_saves(self):
+        self.config.parent.mkdir()
+        self.config.write_text("invalid")
+        editor = self.open_settings()
+        self.assertFalse(editor.save_button.get_sensitive())
+        with patch.object(editor, "choose_file", return_value=self.large), \
+             patch.object(editor, "message") as message:
+            editor.restore_button.clicked()
+            message.assert_called_once()
+            self.assertFalse(editor.save_button.get_sensitive())
+        path = self.make_backup()
+        with patch.object(editor, "choose_file", return_value=path):
+            editor.restore_button.clicked()
+        self.assertEqual(self.config.read_text(), "invalid")
+        self.assertTrue(editor.save_button.get_sensitive())
+        editor.save_button.clicked()
+        self.assertEqual(self.config.read_bytes(), path.read_bytes())
+        self.assertEqual(self.saved_config["accounts"]["123456789"], "Assets:Saved")

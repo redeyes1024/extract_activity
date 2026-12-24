@@ -15,11 +15,7 @@ class ProjectLayoutTests(unittest.TestCase):
         self.assertEqual(app.project_paths(), (root, root / "config" / "config.ini"))
         example = app.load_config(root / "config" / "config.example.ini")
         self.assertFalse(example["accounts"])
-        self.assertEqual(root / example["paths"]["input_dir"], root / "statements")
-        self.assertEqual(
-            root / example["paths"]["output_csv"],
-            root / "results" / "rbc_activity_extract.csv",
-        )
+        self.assertNotIn("paths", example)
 
     def test_executable_uses_project_settings_or_adjacent_config(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -34,8 +30,8 @@ class ProjectLayoutTests(unittest.TestCase):
                 (dist / "config.ini").touch()
                 self.assertEqual(app.project_paths(), (dist, dist / "config.ini"))
 
-    def test_write_creates_missing_results_directory(self):
+    def test_write_creates_selected_destination_directory(self):
         with tempfile.TemporaryDirectory() as folder:
-            path = Path(folder) / "results" / "report.csv"
+            path = Path(folder) / "custom" / "report.csv"
             app.write_csv(path, ["Status"], [{"Status": "OK"}])
             self.assertEqual(path.read_text(), "Status\nOK\n")

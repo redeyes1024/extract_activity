@@ -40,11 +40,13 @@ def parse(text, source="a.pdf", *more):
 class ExtractorTests(unittest.TestCase):
     def setUp(self):
         accounts = {"123456789": "Assets:Test", "987654321": "Assets:Other"}
+        example = app.load_config(app.PROJECT_ROOT / "config" / "config.example.ini")
         for key, value in {
             "ACCOUNT_MAP": accounts, "REINVEST_TRANSFER_ACCOUNT": "Income:Test",
             "CASH_SUFFIX": "Cash", "RESP_GRANT": "Income:Grant",
+            "ACTION_MAP": dict(example["actions"]), "FUND_GRANTS": True, "CONFIG_ERROR": "",
         }.items():
-            patcher = patch.object(app, key, value)
+            patcher = patch.object(app, key, value, create=True)
             patcher.start()
             self.addCleanup(patcher.stop)
 
@@ -215,18 +217,17 @@ class ExtractorTests(unittest.TestCase):
             output = root / "out.csv"
             report = root / "out_reconciliation.csv"
             output.write_text("old export")
-            (root / "good.pdf").touch()
-            (root / "second.PDF").touch()
+            files = [root / "good.pdf", root / "second.PDF"]
             fixtures = {"good.pdf": mutual()}
 
             def read(path):
                 return parse(fixtures[path.name], path.name)
 
             def run(check_only=False):
-                with patch.object(app, "INPUT_DIR", root), patch.object(app, "OUTPUT_CSV", output), \
-                     patch.object(app, "read_statement", read), redirect_stdout(io.StringIO()), \
+                mode = ["--check"] if check_only else ["--output", str(output)]
+                with patch.object(app, "read_statement", read), redirect_stdout(io.StringIO()), \
                      redirect_stderr(io.StringIO()):
-                    return app.main(check_only=check_only)
+                    return app.main([*mode, "--report", str(report), *map(str, files)])
 
             for text, status in [("", "ERROR"), (savings().replace("900.00", "901.00"), "MISMATCH"),
                                  (mutual().replace(CLOSE, ""), "INCOMPLETE")]:
@@ -247,6 +248,56 @@ class ExtractorTests(unittest.TestCase):
                 self.assertIn("src = good.pdf", rows[0]["Description"])
             with report.open() as f:
                 self.assertEqual([r["Duplicates skipped"] for r in csv.DictReader(f)], ["0", "1"])
+
+    def test_failed_file_cannot_hide_a_valid_trade_or_leak_partial_rows(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            bad = root / "a.pdf"
+            good = root / "b.pdf"
+            unreadable = root / "c.pdf"
+            output = root / "my export.csv"
+            bad_table = mutual() + "\n" + savings().replace("ClosingBalance 900", "ClosingBalance 999")
+
+            def read(path):
+                if path == unreadable:
+                    raise OSError("Unreadable PDF")
+                return parse(bad_table if path == bad else mutual(), path.name)
+
+            progress = []
+            with patch.object(app, "read_statement", read):
+                batch = app.process_files([good, bad, good, unreadable],
+                                          lambda i, n, p: progress.append((i, n, p)))
+            self.assertEqual(progress, [(1, 3, bad), (2, 3, good), (3, 3, unreadable)])
+            self.assertEqual(set(batch.errors), {bad, unreadable})
+            self.assertEqual(batch.errors[unreadable], "Unreadable PDF")
+            self.assertEqual(len(batch.rows), 1)
+            self.assertIn("src = b.pdf", batch.rows[0]["Description"])
+            self.assertEqual(batch.duplicates, 0)
+            self.assertFalse(list(root.iterdir()))
+            with self.assertRaises(ValueError):
+                batch.save(output)
+            batch.save(output, allow_partial=True)
+            with output.open() as file:
+                self.assertEqual(len(list(csv.DictReader(file))), 1)
+            with self.assertRaises(ValueError):
+                batch.save(bad, allow_partial=True)
+
+    def test_same_filename_in_two_directories_is_not_a_duplicate_path(self):
+        first = Path("/one/bank.pdf")
+        second = Path("/two/bank.pdf")
+        with patch.object(app, "read_statement", side_effect=[parse(mutual()), parse(savings())]):
+            batch = app.process_files([first, second])
+        self.assertEqual(batch.files, [first, second])
+        self.assertEqual(len(batch.rows), 3)
+
+    def test_empty_and_failed_batches_cannot_be_downloaded(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            for files in ([], [root / "missing.pdf"]):
+                batch = app.process_files(files)
+                with self.assertRaises(ValueError):
+                    batch.save(root / "out.csv", allow_partial=True)
+                self.assertFalse(list(root.iterdir()))
 
 
 if __name__ == "__main__":
