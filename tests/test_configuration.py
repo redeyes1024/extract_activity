@@ -30,7 +30,8 @@ class ConfigurationTests(unittest.TestCase):
         draft.save()
         self.applied.assert_called_once()
         saved = Settings(self.path, self.applied)
-        for field in ("accounts", "actions", "cash_suffix", "reinvest", "grant_account", "fund_grants"):
+        for field in ("accounts", "actions", "cash_suffix", "reinvest", "grant_account",
+                      "grant_accounts", "fund_grants"):
             self.assertEqual(getattr(saved, field), getattr(draft, field))
         self.assertEqual(self.path.stat().st_mode & 0o077, 0)
 
@@ -52,6 +53,30 @@ class ConfigurationTests(unittest.TestCase):
         self.assertEqual(config["custom"]["Setting"], "Preserve me")
         self.assertEqual(config[GRANTS]["RESP"], "Income:Grant")
         self.assertIn("# primary account", self.path.read_text())
+
+    def test_grant_overrides_can_be_added_to_old_config_backed_up_and_cleared(self):
+        self.path.parent.mkdir()
+        self.path.write_text(
+            "[accounts]\n123456789 = Assets:RESP\n[actions]\nGrant = Buy\nPGQC = Buy\n"
+            "[transfer_accounts]\ncash_suffix = Cash\nreinvest = Income:Dividends\n"
+            "[governement_grants]\nRESP = Income:Grant\n# other settings\nCustom = retained\n"
+        )
+        draft = Settings(self.path, self.applied)
+        self.assertFalse(any(draft.grant_accounts.values()))
+        draft.grant_accounts["Grant - 01"] = "Income:Federal:A"
+        draft.grant_accounts["PGQC - 02"] = " Income:Quebec:B "
+        draft.save()
+        backup = self.path.with_name("backup.ini")
+        draft.backup(backup)
+        restored = Settings(self.path, self.applied).restore(backup)
+        self.assertEqual(restored.grant_accounts["PGQC - 02"], "Income:Quebec:B")
+        restored.grant_accounts["Grant - 01"] = ""
+        restored.save()
+        cfg = load_config(self.path)
+        self.assertEqual(cfg[GRANTS]["Grant - 01"], "")
+        self.assertEqual(cfg[GRANTS]["Custom"], "retained")
+        self.assertIn("# other settings", self.path.read_text())
+        self.assertEqual(load_config(backup)[GRANTS]["Grant - 01"], "Income:Federal:A")
 
     def test_renaming_and_removing_mappings_survives_reopen(self):
         self.draft.save()
@@ -200,7 +225,7 @@ class ConfigurationTests(unittest.TestCase):
 
     def test_new_settings_apply_to_next_batch_without_restart(self):
         keys = ("ACCOUNT_MAP", "ACTION_MAP", "CASH_SUFFIX", "REINVEST_TRANSFER_ACCOUNT",
-                "RESP_GRANT", "FUND_GRANTS", "CONFIG_ERROR")
+                "RESP_GRANT", "GRANT_ACCOUNTS", "FUND_GRANTS", "CONFIG_ERROR")
         with patch.multiple(app, **{name: getattr(app, name) for name in keys}), \
              patch.object(app, "CONFIG_PATH", self.path):
             draft = app.edit_settings()
@@ -219,6 +244,10 @@ class ConfigurationTests(unittest.TestCase):
             self.assertEqual(len(rows), 2)
             self.assertEqual(rows[1]["Account"], "Assets:New:Pending")
             self.assertEqual(rows[1]["Trancfer Account"], "Income:New grant")
+            draft.grant_accounts["Grant - 01"] = "Income:Grant:A"
+            draft.save()
+            rows, _ = app.reconcile(parse(grant)[0], {})
+            self.assertEqual(rows[1]["Trancfer Account"], "Income:Grant:A")
             draft.fund_grants = False
             draft.save()
             rows, _ = app.reconcile(parse(grant)[0], {})

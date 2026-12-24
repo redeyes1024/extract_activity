@@ -8,16 +8,16 @@ from collections import Counter
 from configparser import Error as ConfigError
 from dataclasses import dataclass, field
 from datetime import datetime
-from decimal import Decimal
+from decimal import Decimal, ROUND_HALF_UP
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 
 import pdfplumber
 
 if __package__:
-    from .configuration import GRANTS, Settings, load_config, normalized
+    from .configuration import GRANTS, Settings, grant_accounts, load_config, normalized
 else:
-    from configuration import GRANTS, Settings, load_config, normalized
+    from configuration import GRANTS, Settings, grant_accounts, load_config, normalized
 
 
 def project_paths():
@@ -38,12 +38,14 @@ PROJECT_ROOT, CONFIG_PATH = project_paths()
 
 def apply_config(config):
     global ACCOUNT_MAP, ACTION_MAP, REINVEST_TRANSFER_ACCOUNT, CASH_SUFFIX, RESP_GRANT
-    global FUND_GRANTS, CONFIG_ERROR
+    global FUND_GRANTS, GRANT_ACCOUNTS, CONFIG_ERROR
     # Resolve the whole configuration before replacing the active mappings.
-    (ACCOUNT_MAP, ACTION_MAP, REINVEST_TRANSFER_ACCOUNT, CASH_SUFFIX, RESP_GRANT, FUND_GRANTS) = (
+    (ACCOUNT_MAP, ACTION_MAP, REINVEST_TRANSFER_ACCOUNT, CASH_SUFFIX, RESP_GRANT,
+     FUND_GRANTS, GRANT_ACCOUNTS) = (
         dict(config.items("accounts")), dict(config.items("actions")),
         config.get("transfer_accounts", "reinvest"), config.get("transfer_accounts", "cash_suffix"),
         config.get(GRANTS, "RESP"), config.getboolean(GRANTS, "fund_grants", fallback=True),
+        {normalized(label): account for label, account in grant_accounts(config).items() if account},
     )
     CONFIG_ERROR = ""
 
@@ -75,12 +77,15 @@ NUMBER_RE = re.compile(r"[+-]?(?:\d+|\d{1,3}(?:,\d{3})+)(?:\.\d+)?")
 FUND_RE = re.compile(r"(.+?)\s*\(\s*(RBF\s*\d+)\s*\)(?:\s*\(continued\))?", re.I)
 BALANCE_RE = re.compile(r"(opening|closing)\s*balance\s+(.+)", re.I)
 GRANT_RE = re.compile(r"(grant|pgqc)(?:\s*-\s*\d+)?", re.I)
+NUMBERED_CONTRIBUTION_RE = re.compile(r"contribution\s*-\s*\d+", re.I)
+TRANSFER_IN_RE = re.compile(r"(transfer\s*in)\s+(.+)", re.I)
+AMOUNT_IN_RE = re.compile(r"amount\s*in\s+(\S+)(?:\s+.*)?", re.I)
 MUTUAL_TITLE = "yourinvestmentactivitywithroyalmutualfundsinc."
 SAVINGS_TITLE = "yoursavingsdepositactivity"
 
 
 def match_action(description: str) -> str:
-    """Match a whole label, allowing numbered grants such as 'Grant - 01'."""
+    """Keep beneficiary IDs in the description while matching the activity."""
     if description.endswith("-"):
         # A detached grant number may otherwise be mistaken for a missing value.
         return ""
@@ -89,7 +94,13 @@ def match_action(description: str) -> str:
     for key, action in ACTION_MAP.items():
         if normalized(key) == label:
             return action
+    if NUMBERED_CONTRIBUTION_RE.fullmatch(description):
+        return match_action("Contribution")
     return ""
+
+
+def grant_income(description):
+    return GRANT_ACCOUNTS.get(normalized(description), RESP_GRANT)
 
 
 def extract_date_and_rest(line):
@@ -131,10 +142,22 @@ def parse_transaction(date, rest, position):
     """Parse exactly the columns for the active table. Preserve numeric grant IDs."""
     count = 5 if position.code else 2
     description, *tokens = rest.rsplit(maxsplit=count)
+    # An in-kind transfer may show only price, units, units held and market value.
+    transfer_in = TRANSFER_IN_RE.fullmatch(rest) if position.code else None
+    derive_value = transfer_in is not None and len(transfer_in[2].split()) == 4
+    if derive_value:
+        description, tokens = transfer_in[1], transfer_in[2].split()
     action = match_action(description)
     if not action:
         raise ValueError(f"Unknown activity or invalid columns: {description!r}")
-    values = numbers(tokens, count)
+    if derive_value:
+        price, units, post, total = numbers(tokens, 4)
+        if units <= 0 or (price * post).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP) != total:
+            raise ValueError("Cannot verify the Transfer In price and resulting fund value")
+        amount = (price * units).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+        values = [amount, price, units, post, total]
+    else:
+        values = numbers(tokens, count)
     value, total = values[0], values[-1]
     if not value or (action in ("Buy", "Reinvest") and value < 0):
         raise ValueError(f"Invalid value for {description}")
@@ -151,11 +174,13 @@ def parse_transaction(date, rest, position):
     transfer = REINVEST_TRANSFER_ACCOUNT if action == "Reinvest" else position.cash
     accounts = [position.account, transfer]
     if FUND_GRANTS and position.code and GRANT_RE.fullmatch(description):
-        accounts.append(RESP_GRANT)
+        accounts.append(grant_income(description))
     if len(set(accounts)) != len(accounts) or any(
         not part.strip() for account in accounts for part in account.split(":")
     ):
         raise ValueError("Empty or conflicting GnuCash accounts, check config.ini")
+    if derive_value:
+        position.derived_transfers.append((date, value))
     return {
         "Date": date,
         "Description": description,
@@ -183,7 +208,7 @@ def export_rows(record, source):
             "Action": record["Action"],
             "Value": record["Value"],
             "Account": record["Trancfer Account"],
-            "Trancfer Account": RESP_GRANT,
+            "Trancfer Account": grant_income(record["Description"]),
         }
 
 
@@ -199,6 +224,7 @@ class Position:
     closing: Decimal | None = None
     closing_date: str = ""
     records: list[dict] = field(default_factory=list)
+    derived_transfers: list[tuple[str, Decimal]] = field(default_factory=list)
 
     @property
     def account(self):
@@ -213,7 +239,14 @@ class Position:
         text = rest or line
         balance = BALANCE_RE.fullmatch(text)
         if balance:
-            values = numbers(balance[2].split(), 3 if self.code else 1)
+            tokens = balance[2].split()
+            # Newly opened funds sometimes have a price and zero units but no total.
+            if self.code and balance[1].lower() == "opening" and len(tokens) == 2:
+                price, units = numbers(tokens, 2)
+                if price <= 0 or units != 0:
+                    raise ValueError("Only a zero-unit opening balance may omit its total")
+                tokens.append("0.00")
+            values = numbers(tokens, 3 if self.code else 1)
             amount = values[1] if self.code else values[0]
             if balance[1].lower() == "opening":
                 if self.opening is not None or self.records or self.closing is not None:
@@ -243,12 +276,19 @@ class Position:
 def parse_pages(pages, source):
     """Read the activity tables, retaining an unfinished table across page breaks."""
     positions = []
+    amount_in = None
     section = None
     current = None
     for page_number, text in enumerate(pages, 1):
         lines = text.splitlines()
         page_account = extract_account_number(lines)
         if page_number == 1:
+            # The first amount is for this period, before any year-to-date figures.
+            for line in lines:
+                summary = AMOUNT_IN_RE.fullmatch(line.strip())
+                if summary and NUMBER_RE.fullmatch(summary[1]):
+                    amount_in = numbers([summary[1]], 1)[0]
+                    break
             account = page_account
             if not account:
                 raise ValueError("No account number on the first page")
@@ -307,6 +347,13 @@ def parse_pages(pages, source):
 
     if not positions:
         raise ValueError("No recognized activity tables")
+    if any(position.derived_transfers for position in positions):
+        # A price-times-units estimate alone cannot establish the amount transferred.
+        incoming = sum(row["Value"] for position in positions for row in position.records
+                       if row["Value"] > 0 and row["Action"] != "Reinvest"
+                       and normalized(row["Description"]) != "investmentswitch")
+        if amount_in is None or incoming != amount_in:
+            raise ValueError("Cannot confirm the Transfer In value against the statement's Amount in")
     return positions
 
 
@@ -366,6 +413,8 @@ def reconcile(position, seen):
         status = "MISMATCH" if issues else "OK"
     for filename, count in duplicates.items():
         issues.append(f"{count} duplicate(s) of transactions in {filename}")
+    for date, value in position.derived_transfers:
+        issues.append(f"{date} Transfer In ${value} calculated from units and price, verified against Amount in")
 
     return rows, {
         "Source PDF": position.source, "Closing date": position.closing_date,

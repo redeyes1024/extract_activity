@@ -7,13 +7,13 @@ from pathlib import Path
 import gi
 
 gi.require_version("Gtk", "3.0")
-from gi.repository import GLib, Gtk, Pango
+from gi.repository import GLib, GObject, Gtk, Pango
 
 if __package__:
-    from .configuration import ACTIONS, InvalidSetting
+    from .configuration import ACTIONS, GRANT_LABELS, InvalidSetting
     from .widgets import button, label, line, page_heading, style
 else:
-    from configuration import ACTIONS, InvalidSetting
+    from configuration import ACTIONS, GRANT_LABELS, InvalidSetting
     from widgets import button, label, line, page_heading, style
 
 
@@ -163,7 +163,8 @@ class SettingsPage(Gtk.Box):
         self.actions = MappingTable(draft.actions, accounts=False)
         self.tabs.append_page(self.accounts, Gtk.Label(label="Accounts"))
         self.tabs.append_page(self.actions, Gtk.Label(label="Transaction actions"))
-        self.tabs.append_page(self.transfer_fields(), Gtk.Label(label="Transfers & grants"))
+        self.tabs.append_page(self.transfer_fields(), Gtk.Label(label="Transfers"))
+        self.tabs.append_page(self.grant_fields(), Gtk.Label(label="RESP grants"))
         self.tabs.set_sensitive(not draft.load_failed)
         self.save_button.set_sensitive(not draft.load_failed)
         self.tabs.show_all()
@@ -253,24 +254,34 @@ class SettingsPage(Gtk.Box):
                      "settings-tab")
         self.cash_suffix = entry(self.draft.cash_suffix, "Cash", "Cash subaccount name")
         self.reinvest = entry(self.draft.reinvest, "Income:Dividends", "Reinvestment income account")
-        self.grant_account = entry(self.draft.grant_account, "Income:Education Grant", "Grant income account")
         for row, title, field in (
             (0, "Cash subaccount name", self.cash_suffix),
             (1, "Reinvestment income account", self.reinvest),
-            (5, "Grant income account", self.grant_account),
         ):
             form.attach(label(title, "field-title"), 0, row, 1, 1)
             form.attach(field, 1, row, 1, 1)
-        form.attach(Gtk.Separator(), 0, 2, 2, 1)
-        form.attach(label("RESP grants", "section-title"), 0, 3, 2, 1)
+        return scroller(form)
+
+    def grant_fields(self):
+        form = style(Gtk.Grid(row_spacing=10, column_spacing=24, valign=Gtk.Align.START),
+                     "settings-tab")
         self.fund_grants = Gtk.CheckButton(label="Create a matching cash deposit for each grant purchase")
         self.fund_grants.set_active(self.draft.fund_grants)
-        self.grant_account.set_sensitive(self.draft.fund_grants)
-        self.fund_grants.connect("toggled", lambda check: self.grant_account.set_sensitive(check.get_active()))
-        form.attach(self.fund_grants, 0, 4, 2, 1)
-        hint = label("Turn this off if you already record the grant deposits in GnuCash.", "muted")
+        self.fund_grants.set_tooltip_text("Turn this off if you already record grant deposits in GnuCash.")
+        form.attach(self.fund_grants, 0, 0, 2, 1)
+        hint = label("Leave a numbered field blank to use the default income account.", "muted")
         hint.set_line_wrap(True)
-        form.attach(hint, 0, 6, 2, 1)
+        form.attach(hint, 0, 1, 2, 1)
+        self.grant_account = entry(self.draft.grant_account, "Income:Education Grant", "Default income account")
+        self.grant_accounts = {
+            name: entry(self.draft.grant_accounts[name], "Use default income account", name)
+            for name in GRANT_LABELS
+        }
+        fields = {"Default income account": self.grant_account, **self.grant_accounts}
+        for row, (name, widget) in enumerate(fields.items(), 2):
+            form.attach(label(name, "field-title"), 0, row, 1, 1)
+            form.attach(widget, 1, row, 1, 1)
+            self.fund_grants.bind_property("active", widget, "sensitive", GObject.BindingFlags.SYNC_CREATE)
         return scroller(form)
 
     def focus_error(self, error):
@@ -281,8 +292,11 @@ class SettingsPage(Gtk.Box):
             col = 0 if error.field in ("number", "label") else 1
             widget = table.rows[error.row][col] if error.row is not None else table.add_button
         else:
-            self.tabs.set_current_page(2)
-            widget = getattr(self, error.field)
+            self.tabs.set_current_page(3 if error.field in ("grant_account", "grant_accounts") else 2)
+            if error.field == "grant_accounts":
+                widget = self.grant_accounts[GRANT_LABELS[error.row]]
+            else:
+                widget = getattr(self, error.field)
         reveal(widget)
         self.invalid = style(widget, "invalid")
 
@@ -293,6 +307,7 @@ class SettingsPage(Gtk.Box):
             "cash_suffix": self.cash_suffix.get_text(),
             "reinvest": self.reinvest.get_text(),
             "grant_account": self.grant_account.get_text(),
+            "grant_accounts": {name: widget.get_text() for name, widget in self.grant_accounts.items()},
             "fund_grants": self.fund_grants.get_active(),
         }
 

@@ -205,6 +205,29 @@ class DesktopTests(unittest.TestCase):
         self.assertEqual(len(self.panel.files), 1)
         self.assertTrue(self.panel.process_button.get_sensitive())
 
+    def test_grant_overrides_validate_and_reopen(self):
+        editor = self.open_settings()
+        editor.accounts.add_button.clicked()
+        number, parent = editor.accounts.rows[0]
+        number.set_text("123456789")
+        parent.set_text("Assets:RESP")
+        editor.fund_grants.set_active(False)
+        self.assertTrue(all(not entry.get_sensitive() for entry in editor.grant_accounts.values()))
+        editor.fund_grants.set_active(True)
+        editor.grant_accounts["PGQC - 02"].set_text("Assets:RESP:Cash")
+        editor.save_button.clicked()
+        self.assertEqual(editor.tabs.get_current_page(), 3)
+        self.assertIn("must differ", editor.status.get_text())
+        self.assertFalse(self.config.exists())
+        editor.grant_accounts["PGQC - 02"].set_text("Income:Quebec:B")
+        editor.grant_accounts["Grant - 01"].set_text("Income:Federal:A")
+        editor.save_button.clicked()
+        self.assertEqual(self.panel.pages.get_visible_child_name(), "files")
+        editor = self.open_settings()
+        self.assertEqual(editor.grant_accounts["PGQC - 02"].get_text(), "Income:Quebec:B")
+        self.assertEqual(editor.grant_accounts["Grant - 01"].get_text(), "Income:Federal:A")
+        self.assertEqual(editor.grant_accounts["Grant - 02"].get_text(), "")
+
     def make_backup(self):
         path = self.root / "backup.ini"
         draft = app.Settings(path, Mock())

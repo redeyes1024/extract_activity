@@ -11,10 +11,15 @@ from tempfile import NamedTemporaryFile
 
 ACTIONS = ("Buy", "Reinvest", "Withdraw")
 GRANTS = "governement_grants"  # Historical spelling used in existing INI files.
+GRANT_LABELS = ("Grant - 01", "Grant - 02", "PGQC - 01", "PGQC - 02")
 
 
 def normalized(text):
     return re.sub(r"[\s-]+", "", text).casefold()
+
+
+def grant_accounts(config):
+    return {label: config.get(GRANTS, label, fallback="").strip() for label in GRANT_LABELS}
 
 
 def read_ini(data):
@@ -77,7 +82,8 @@ def write_settings(file, config, original):
         "accounts": dict(config["accounts"]),
         "actions": dict(config["actions"]),
         "transfer_accounts": {key: config["transfer_accounts"][key] for key in ("cash_suffix", "reinvest")},
-        GRANTS: {key: config[GRANTS][key] for key in ("RESP", "fund_grants")},
+        GRANTS: {key: config[GRANTS][key] for key in ("RESP", "fund_grants", *GRANT_LABELS)
+                 if key in config[GRANTS]},
     }
     section = None
     blank_lines = 0
@@ -138,6 +144,7 @@ class Settings:
         self.cash_suffix = config.get("transfer_accounts", "cash_suffix", fallback="Cash")
         self.reinvest = config.get("transfer_accounts", "reinvest", fallback="Income:Dividends")
         self.grant_account = config.get(GRANTS, "RESP", fallback="Income:Education Grant")
+        self.grant_accounts = grant_accounts(config)
         self.fund_grants = config.getboolean(GRANTS, "fund_grants", fallback=True)
 
         # The parser treats IncomeReinvested and Income Reinvested as one label.
@@ -221,6 +228,12 @@ class Settings:
         check_path(self.reinvest.strip(), "reinvest", "reinvestment account")
         if self.fund_grants:
             check_path(self.grant_account.strip(), "grant_account", "RESP grant account")
+            for index, label in enumerate(GRANT_LABELS):
+                override = self.grant_accounts[label].strip()
+                if override:
+                    check_path(override, "grant_accounts", f"{label} account", index)
+                    if any(override == f"{parent}:{cash}" for parent in numbers.values()):
+                        raise InvalidSetting("grant_accounts", "Income and cash accounts must differ.", index)
         for parent in numbers.values():
             if self.reinvest.strip() == f"{parent}:SavingsDeposit":
                 raise InvalidSetting("reinvest", "The reinvestment account cannot be the savings deposit itself.")
@@ -233,6 +246,10 @@ class Settings:
         config["transfer_accounts"]["cash_suffix"] = cash
         config["transfer_accounts"]["reinvest"] = self.reinvest.strip()
         config[GRANTS]["RESP"] = self.grant_account.strip()
+        for label in GRANT_LABELS:
+            override = self.grant_accounts[label].strip()
+            if override or label in config[GRANTS]:
+                config[GRANTS][label] = override
         config[GRANTS]["fund_grants"] = "yes" if self.fund_grants else "no"
         return config
 

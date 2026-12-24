@@ -30,13 +30,19 @@ to import.
 | --- | --- |
 | **Accounts** | Add, edit or remove an RBC account number and its full GnuCash parent path, such as `Assets:Investments:TFSA`. Use **Show account numbers** to reveal the digits. |
 | **Transaction actions** | Add or edit an RBC activity label and choose **Buy**, **Reinvest** or **Withdraw**. Equivalent labels such as `IncomeReinvested` and `Income Reinvested` share a dropdown. |
-| **Transfers & grants** | Set the cash subaccount name, reinvestment income account and RESP grant income account. Clear the matching deposit checkbox if you already record grant deposits in GnuCash. |
+| **Transfers** | Set the cash subaccount name and reinvestment income account. |
+| **RESP grants** | Set the default income account and separate accounts for `Grant - 01`, `Grant - 02`, `PGQC - 01` and `PGQC - 02`. A blank field uses the default. Clear the checkbox if you already record the grant deposits in GnuCash. |
 
 **Save changes** validates the entries and writes the private `config.ini`
 shown at the bottom of the page. Your PDF list stays in place. Click **Process**
 to refresh the preview with the new settings. **Cancel** returns to the previous
 screen without changing the file. If another editor changed the file while
 Settings was open, cancel and reopen Settings to load the latest values.
+
+For example, a `PGQC - 02` purchase generates two rows when grant deposits
+are enabled. The fund purchase draws from `Cash`. A matching deposit moves
+the same amount from the income account selected for `PGQC - 02` into `Cash`.
+Unnumbered grants and other beneficiary numbers use the default account.
 
 ### Back up and restore settings
 
@@ -110,6 +116,12 @@ Only `OK` rows pass. `MISMATCH` means a running or closing balance disagrees,
 could not be read or validated. Check `Details` and correct the problem before
 rerunning. A failed balance excludes every transaction from that PDF.
 
+A new fund can have a blank opening dollar total when it starts with zero
+units. If a fund's `Transfer In` shows units and price but no dollar amount,
+the app calculates the amount to the nearest cent. It checks the resulting
+market value and the statement's **Amount in** total before accepting the
+transfer. The reconciliation report records this calculation in `Details`.
+
 Overlapping PDFs are checked separately. The export includes each matching
 transaction once per batch, keeping the first copy in filename order.
 The comparison uses the RBC account, fund, date, activity, value, price,
@@ -123,9 +135,10 @@ event. The script has no history of earlier GnuCash imports.
   of each transaction. Purchases draw from `:Cash` and withdrawals return money there.
 - `Value` is dollars, `Price` is dollars per unit, and `Amount` is units traded.
   `SavingsDeposit` is a separate subaccount with no price or units.
-- By default, reinvestments use `Income:Dividends`. RESP grants (`Grant` or `PGQC`)
-  produce a purchase and a matching deposit from `Income:Education Grant` to
-  `Cash`. Disabling the matching deposit keeps the purchase.
+- By default, reinvestments use `Income:Dividends`. Numbered contributions
+  such as `Contribution - 01` use the `Contribution` action unless given a
+  separate mapping. `Internal Contribution` and `Transfer In` default to
+  `Buy` from `Cash`. These activities do not generate grant deposits.
 - Compare rows with the PDF named in `Description`. The script uses the full
   activity label in `[actions]`, ignoring spaces, hyphens and capitalization.
   It excludes balance lines, record-date holdings and returns of capital from

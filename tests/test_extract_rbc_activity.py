@@ -44,6 +44,7 @@ class ExtractorTests(unittest.TestCase):
         for key, value in {
             "ACCOUNT_MAP": accounts, "REINVEST_TRANSFER_ACCOUNT": "Income:Test",
             "CASH_SUFFIX": "Cash", "RESP_GRANT": "Income:Grant",
+            "GRANT_ACCOUNTS": {},
             "ACTION_MAP": dict(example["actions"]), "FUND_GRANTS": True, "CONFIG_ERROR": "",
         }.items():
             patcher = patch.object(app, key, value, create=True)
@@ -150,6 +151,73 @@ class ExtractorTests(unittest.TestCase):
                 self.assertFalse(copies)
                 self.assertEqual(report["Duplicates skipped"], 1)
                 self.assertEqual(report["Status"], "OK")
+
+    def test_numbered_grants_only_change_the_funding_leg(self):
+        mapping = {"grant01": "Income:Federal:A", "grant02": "Income:Federal:B",
+                   "pgqc01": "Income:Quebec:A", "pgqc02": "Income:Quebec:B"}
+        with patch.dict(app.GRANT_ACCOUNTS, mapping):
+            seen = {}
+            for label, account in (("Grant - 01", "Income:Federal:A"), ("Grant-02", "Income:Federal:B"),
+                                   ("PGQC - 01", "Income:Quebec:A"), ("pgqc-02", "Income:Quebec:B"),
+                                   ("Grant - 03", "Income:Grant"), ("PGQC", "Income:Grant")):
+                with self.subTest(label=label):
+                    position, = parse(mutual(BUY.replace("Contribution", label)))
+                    rows, check = app.reconcile(position, seen)
+                    purchase, deposit = rows
+                    self.assertEqual(check["Status"], "OK")
+                    self.assertEqual(purchase["Trancfer Account"], "Assets:Test:Cash")
+                    self.assertEqual(deposit["Account"], "Assets:Test:Cash")
+                    self.assertEqual(deposit["Trancfer Account"], account)
+                    self.assertEqual(deposit["Value"], purchase["Value"])
+                    self.assertEqual(deposit["Date"], purchase["Date"])
+            with patch.dict(app.GRANT_ACCOUNTS, {"grant01": "Assets:Test:Cash"}):
+                with self.assertRaisesRegex(ValueError, "conflicting"):
+                    parse(mutual(BUY.replace("Contribution", "Grant-01")))
+                with patch.object(app, "FUND_GRANTS", False):
+                    rows, _ = app.reconcile(parse(mutual(BUY.replace("Contribution", "Grant-01")))[0], {})
+                    self.assertEqual(len(rows), 1)
+
+    def test_numbered_and_internal_contributions_retain_description_without_grant_deposit(self):
+        for label in ("Contribution-01", "Contribution - 02", "InternalContribution", "Internal Contribution"):
+            with self.subTest(label=label):
+                rows, check = app.reconcile(parse(mutual(BUY.replace("Contribution", label)))[0], {})
+                self.assertEqual(len(rows), 1)
+                self.assertEqual(rows[0]["Action"], "Buy")
+                self.assertEqual(rows[0]["Trancfer Account"], "Assets:Test:Cash")
+                self.assertTrue(rows[0]["Description"].startswith(label + " src"))
+                self.assertEqual(check["Status"], "OK")
+        self.assertFalse(app.match_action("Contribution - unknown"))
+        self.assertFalse(app.match_action("Contribution -"))
+
+    def test_only_zero_unit_openings_can_omit_total(self):
+        text = mutual().replace(OPEN, "OpeningBalance 25.0000 0.000").replace("18.000", "8.000")
+        position, = parse(text)
+        self.assertEqual(app.reconcile(position, {})[1]["Status"], "OK")
+        for malformed in (text.replace("0.000", "1.000"), text.replace("0.000", "bad"),
+                          text.replace("8.000 540.00", "8.000")):
+            with self.subTest(text=malformed), self.assertRaises(ValueError):
+                parse(malformed)
+
+    def test_transfer_in_with_and_without_printed_amount(self):
+        rows, check = app.reconcile(parse(savings().replace("Contribution", "TransferIn"))[0], {})
+        self.assertEqual(rows[0]["Action"], "Buy")
+        self.assertEqual(rows[0]["Value"], 100)
+        self.assertEqual(check["Status"], "OK")
+        other = "Jan092025 Contribution 25.00 25.0000 1.000 11.000 275.00"
+        transfer = "Jan102025 Transfer In 25.0000 7.000 18.000 450.00"
+        body = mutual(other + "\n" + transfer)
+        for label in ("Transfer In", "TransferIn"):
+            text = "Amountin 200.00 500.00 1,200.00\n" + body.replace("Transfer In", label)
+            rows, check = app.reconcile(parse(text)[0], {})
+            self.assertEqual(rows[1]["Value"], 175)
+            self.assertEqual(rows[1]["Amount"], 7)
+            self.assertEqual(rows[1]["Price"], 25)
+            self.assertIn("verified against Amount in", check["Details"])
+            self.assertEqual(check["Status"], "OK")
+        for malformed in (body, text.replace("200.00", "199.00"), text.replace("450.00", "449.00"),
+                          text.replace("TransferIn", "Contribution")):
+            with self.subTest(text=malformed), self.assertRaises(ValueError):
+                parse(malformed)
 
     def test_overlapping_statements_preserve_distinct_equal_deposits(self):
         second = "\n".join([
