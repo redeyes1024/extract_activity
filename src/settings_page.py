@@ -10,10 +10,10 @@ gi.require_version("Gtk", "3.0")
 from gi.repository import GLib, GObject, Gtk, Pango
 
 if __package__:
-    from .configuration import ACTIONS, GRANT_LABELS, InvalidSetting
+    from .configuration import ACTIONS, DEFAULT_INTEREST, GRANT_LABELS, InvalidSetting
     from .widgets import button, label, line, page_heading, style
 else:
-    from configuration import ACTIONS, GRANT_LABELS, InvalidSetting
+    from configuration import ACTIONS, DEFAULT_INTEREST, GRANT_LABELS, InvalidSetting
     from widgets import button, label, line, page_heading, style
 
 
@@ -253,10 +253,12 @@ class SettingsPage(Gtk.Box):
         form = style(Gtk.Grid(row_spacing=13, column_spacing=24, valign=Gtk.Align.START),
                      "settings-tab")
         self.cash_suffix = entry(self.draft.cash_suffix, "Cash", "Cash subaccount name")
-        self.reinvest = entry(self.draft.reinvest, "Income:Dividends", "Reinvestment income account")
+        self.reinvest = entry(self.draft.reinvest, "Income:Dividends", "Fund distribution income")
+        self.interest = entry(self.draft.interest, DEFAULT_INTEREST, "Savings interest income")
         for row, title, field in (
             (0, "Cash subaccount name", self.cash_suffix),
-            (1, "Reinvestment income account", self.reinvest),
+            (1, "Fund distribution income", self.reinvest),
+            (2, "Savings interest income", self.interest),
         ):
             form.attach(label(title, "field-title"), 0, row, 1, 1)
             form.attach(field, 1, row, 1, 1)
@@ -306,6 +308,7 @@ class SettingsPage(Gtk.Box):
             "actions": self.actions.values(),
             "cash_suffix": self.cash_suffix.get_text(),
             "reinvest": self.reinvest.get_text(),
+            "interest": self.interest.get_text(),
             "grant_account": self.grant_account.get_text(),
             "grant_accounts": {name: widget.get_text() for name, widget in self.grant_accounts.items()},
             "fund_grants": self.fund_grants.get_active(),

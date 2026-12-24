@@ -11,5 +11,7 @@ __pycache__/
 *.[iI][nN][iI]
 !/config/config.example.ini
 /archive/
+/migration/
+*.gnucash*
 *.[pP][dD][fF]
 *.[cC][sS][vV]

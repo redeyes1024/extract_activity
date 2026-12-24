@@ -9,7 +9,7 @@ from unittest.mock import Mock, patch
 
 from src import desktop as ui
 from src import extract_rbc_activity as app
-from tests.test_extract_rbc_activity import mutual, parse
+from tests.test_extract_rbc_activity import FUND, mutual, parse
 
 
 @unittest.skipUnless(ui.Gtk.init_check([])[0], "GTK display unavailable")
@@ -116,6 +116,18 @@ class DesktopTests(unittest.TestCase):
         self.assertTrue(self.panel.process_button.get_sensitive())
         self.assertEqual(len(list(self.root.iterdir())), 2)
 
+    def test_capital_disclosure_has_its_own_review_tab(self):
+        text = mutual().replace(FUND, FUND + "\nDec312024 ReturnofCapital 1.25")
+        with patch.dict(app.ACCOUNT_MAP, {"123456789": "Assets:Test"}), \
+             patch.object(app, "read_statement", return_value=parse(text)):
+            self.process(self.large)
+        self.assertEqual(len(self.panel.batch.rows), 1)
+        page = self.panel.pages.get_child_by_name("results")
+        tabs = next(w for w in page.get_children() if isinstance(w, ui.Gtk.Box)
+                    and any(isinstance(t, ui.Gtk.Notebook) for t in w.get_children()))
+        notebook = next(t for t in tabs.get_children() if isinstance(t, ui.Gtk.Notebook))
+        self.assertEqual(notebook.get_tab_label_text(notebook.get_nth_page(2)), "Return of capital (1)")
+
     def test_drop_files_and_save_separate_report(self):
         data = Mock()
         data.get_uris.return_value = [self.small.as_uri(), self.large.as_uri()]
@@ -161,6 +173,7 @@ class DesktopTests(unittest.TestCase):
         name.set_text("New activity")
         choice.set_active(1)
         editor.reinvest.set_text("Income:Dividends:New")
+        editor.interest.set_text("Income:Bank interest")
         editor.cash_suffix.set_text("Available")
         editor.fund_grants.set_active(False)
         self.assertFalse(editor.grant_account.get_sensitive())
@@ -173,6 +186,7 @@ class DesktopTests(unittest.TestCase):
         self.assertFalse(editor.accounts.show_numbers.get_active())
         self.assertEqual(editor.accounts.values(), [("123456789", "Assets:TFSA")])
         self.assertEqual(editor.reinvest.get_text(), "Income:Dividends:New")
+        self.assertEqual(editor.interest.get_text(), "Income:Bank interest")
         self.assertFalse(editor.fund_grants.get_active())
         self.assertEqual(editor.cash_suffix.get_text(), "Available")
         editor.cash_suffix.set_text("Discard")

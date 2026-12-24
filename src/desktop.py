@@ -333,6 +333,16 @@ class Extractor(Gtk.Box):
         ]:
             tabs.append_page(preview(records, columns, empty),
                              Gtk.Label(label=f"{title} ({len(records)})"))
+        if batch.capital_returns:
+            columns = [("Date", "Date", 116), ("Value", "CAD", 95),
+                       ("Account", "Fund account", 320), ("Source PDF", "File name", 305)]
+            note = label("Review these cost adjustments separately. They are excluded from the import CSV.",
+                         "muted")
+            note.set_line_wrap(True)
+            note.set_margin_start(12)
+            note.set_margin_top(10)
+            capital = line(note, preview(batch.capital_returns, columns, ""), vertical=True)
+            tabs.append_page(capital, Gtk.Label(label=f"Return of capital ({len(batch.capital_returns)})"))
         body.add(style(line(tabs), "panel"))
         back = button("Back", "go-previous-symbolic", self.go_back)
         self.download = button("Download CSV", "folder-download-symbolic",

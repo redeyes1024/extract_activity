@@ -8,7 +8,7 @@ from unittest.mock import Mock, patch
 
 from src import extract_rbc_activity as app
 from src.configuration import GRANTS, InvalidSetting, Settings, load_config
-from tests.test_extract_rbc_activity import BUY, mutual, parse
+from tests.test_extract_rbc_activity import BUY, mutual, parse, savings
 
 
 class ConfigurationTests(unittest.TestCase):
@@ -24,6 +24,7 @@ class ConfigurationTests(unittest.TestCase):
         draft = self.draft
         draft.cash_suffix = "Pending"
         draft.reinvest = "Income:Fund distributions"
+        draft.interest = "Income:Interest"
         draft.grant_account = "Income:Education 20%"
         draft.fund_grants = False
         draft.actions.append(("Employee transfer", "Buy"))
@@ -31,7 +32,7 @@ class ConfigurationTests(unittest.TestCase):
         self.applied.assert_called_once()
         saved = Settings(self.path, self.applied)
         for field in ("accounts", "actions", "cash_suffix", "reinvest", "grant_account",
-                      "grant_accounts", "fund_grants"):
+                      "grant_accounts", "fund_grants", "interest"):
             self.assertEqual(getattr(saved, field), getattr(draft, field))
         self.assertEqual(self.path.stat().st_mode & 0o077, 0)
 
@@ -103,6 +104,7 @@ class ConfigurationTests(unittest.TestCase):
             ("actions", [("Bonus=Other", "Buy")], "label"),
             ("cash_suffix", ":Cash", "cash_suffix"),
             ("reinvest", "Income:", "reinvest"),
+            ("interest", "Assets:Family:TFSA:SavingsDeposit", "interest"),
             ("grant_account", "Assets:Family:TFSA:Cash", "grant_account"),
         ):
             with self.subTest(field=field, value=value):
@@ -225,13 +227,14 @@ class ConfigurationTests(unittest.TestCase):
 
     def test_new_settings_apply_to_next_batch_without_restart(self):
         keys = ("ACCOUNT_MAP", "ACTION_MAP", "CASH_SUFFIX", "REINVEST_TRANSFER_ACCOUNT",
-                "RESP_GRANT", "GRANT_ACCOUNTS", "FUND_GRANTS", "CONFIG_ERROR")
+                "RESP_GRANT", "GRANT_ACCOUNTS", "FUND_GRANTS", "CONFIG_ERROR", "INTEREST_TRANSFER_ACCOUNT")
         with patch.multiple(app, **{name: getattr(app, name) for name in keys}), \
              patch.object(app, "CONFIG_PATH", self.path):
             draft = app.edit_settings()
             draft.accounts = [("123456789", "Assets:New")]
             draft.cash_suffix = "Pending"
             draft.reinvest = "Income:Distribution"
+            draft.interest = "Income:Bank interest"
             draft.grant_account = "Income:New grant"
             draft.actions.append(("New reinvestment", "Reinvest"))
             draft.save()
@@ -239,6 +242,8 @@ class ConfigurationTests(unittest.TestCase):
             trade = parse(reinvest)[0].records[0]
             self.assertEqual(trade["Account"], "Assets:New:RBF1234")
             self.assertEqual(trade["Trancfer Account"], "Income:Distribution")
+            interest = parse(savings().replace("Contribution", "Interest Reinvested"))[0].records[0]
+            self.assertEqual(interest["Trancfer Account"], "Income:Bank interest")
             grant = mutual(BUY.replace("Contribution", "Grant - 01"))
             rows, _ = app.reconcile(parse(grant)[0], {})
             self.assertEqual(len(rows), 2)

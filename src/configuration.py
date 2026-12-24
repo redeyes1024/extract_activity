@@ -10,6 +10,7 @@ from tempfile import NamedTemporaryFile
 
 
 ACTIONS = ("Buy", "Reinvest", "Withdraw")
+DEFAULT_INTEREST = "Income:Interest Income:Savings Interest"
 GRANTS = "governement_grants"  # Historical spelling used in existing INI files.
 GRANT_LABELS = ("Grant - 01", "Grant - 02", "PGQC - 01", "PGQC - 02")
 
@@ -81,7 +82,8 @@ def write_settings(file, config, original):
     pending = {
         "accounts": dict(config["accounts"]),
         "actions": dict(config["actions"]),
-        "transfer_accounts": {key: config["transfer_accounts"][key] for key in ("cash_suffix", "reinvest")},
+        "transfer_accounts": {key: config["transfer_accounts"][key]
+                              for key in ("cash_suffix", "reinvest", "interest")},
         GRANTS: {key: config[GRANTS][key] for key in ("RESP", "fund_grants", *GRANT_LABELS)
                  if key in config[GRANTS]},
     }
@@ -143,6 +145,7 @@ class Settings:
         self.accounts = list(config["accounts"].items())
         self.cash_suffix = config.get("transfer_accounts", "cash_suffix", fallback="Cash")
         self.reinvest = config.get("transfer_accounts", "reinvest", fallback="Income:Dividends")
+        self.interest = config.get("transfer_accounts", "interest", fallback=DEFAULT_INTEREST)
         self.grant_account = config.get(GRANTS, "RESP", fallback="Income:Education Grant")
         self.grant_accounts = grant_accounts(config)
         self.fund_grants = config.getboolean(GRANTS, "fund_grants", fallback=True)
@@ -226,6 +229,7 @@ class Settings:
         if cash == "SavingsDeposit" or re.fullmatch(r"RBF\d+", cash):
             raise InvalidSetting("cash_suffix", "Choose a cash account distinct from your funds and savings deposit.")
         check_path(self.reinvest.strip(), "reinvest", "reinvestment account")
+        check_path(self.interest.strip(), "interest", "interest income account")
         if self.fund_grants:
             check_path(self.grant_account.strip(), "grant_account", "RESP grant account")
             for index, label in enumerate(GRANT_LABELS):
@@ -235,6 +239,8 @@ class Settings:
                     if any(override == f"{parent}:{cash}" for parent in numbers.values()):
                         raise InvalidSetting("grant_accounts", "Income and cash accounts must differ.", index)
         for parent in numbers.values():
+            if self.interest.strip() in (f"{parent}:SavingsDeposit", f"{parent}:{cash}"):
+                raise InvalidSetting("interest", "Choose an interest income account separate from savings and cash.")
             if self.reinvest.strip() == f"{parent}:SavingsDeposit":
                 raise InvalidSetting("reinvest", "The reinvestment account cannot be the savings deposit itself.")
             if self.fund_grants and self.grant_account.strip() == f"{parent}:{cash}":
@@ -245,6 +251,7 @@ class Settings:
         config["actions"] = actions
         config["transfer_accounts"]["cash_suffix"] = cash
         config["transfer_accounts"]["reinvest"] = self.reinvest.strip()
+        config["transfer_accounts"]["interest"] = self.interest.strip()
         config[GRANTS]["RESP"] = self.grant_account.strip()
         for label in GRANT_LABELS:
             override = self.grant_accounts[label].strip()

@@ -15,9 +15,9 @@ from tempfile import NamedTemporaryFile
 import pdfplumber
 
 if __package__:
-    from .configuration import GRANTS, Settings, grant_accounts, load_config, normalized
+    from .configuration import DEFAULT_INTEREST, GRANTS, Settings, grant_accounts, load_config, normalized
 else:
-    from configuration import GRANTS, Settings, grant_accounts, load_config, normalized
+    from configuration import DEFAULT_INTEREST, GRANTS, Settings, grant_accounts, load_config, normalized
 
 
 def project_paths():
@@ -38,14 +38,15 @@ PROJECT_ROOT, CONFIG_PATH = project_paths()
 
 def apply_config(config):
     global ACCOUNT_MAP, ACTION_MAP, REINVEST_TRANSFER_ACCOUNT, CASH_SUFFIX, RESP_GRANT
-    global FUND_GRANTS, GRANT_ACCOUNTS, CONFIG_ERROR
+    global FUND_GRANTS, GRANT_ACCOUNTS, CONFIG_ERROR, INTEREST_TRANSFER_ACCOUNT
     # Resolve the whole configuration before replacing the active mappings.
     (ACCOUNT_MAP, ACTION_MAP, REINVEST_TRANSFER_ACCOUNT, CASH_SUFFIX, RESP_GRANT,
-     FUND_GRANTS, GRANT_ACCOUNTS) = (
+     FUND_GRANTS, GRANT_ACCOUNTS, INTEREST_TRANSFER_ACCOUNT) = (
         dict(config.items("accounts")), dict(config.items("actions")),
         config.get("transfer_accounts", "reinvest"), config.get("transfer_accounts", "cash_suffix"),
         config.get(GRANTS, "RESP"), config.getboolean(GRANTS, "fund_grants", fallback=True),
         {normalized(label): account for label, account in grant_accounts(config).items() if account},
+        config.get("transfer_accounts", "interest", fallback=DEFAULT_INTEREST),
     )
     CONFIG_ERROR = ""
 
@@ -172,6 +173,8 @@ def parse_transaction(date, rest, position):
         if post < 0 or total < 0:
             raise ValueError("Negative fund balance")
     transfer = REINVEST_TRANSFER_ACCOUNT if action == "Reinvest" else position.cash
+    if not position.code and action == "Reinvest" and normalized(description) == "interestreinvested":
+        transfer = INTEREST_TRANSFER_ACCOUNT
     accounts = [position.account, transfer]
     if FUND_GRANTS and position.code and GRANT_RE.fullmatch(description):
         accounts.append(grant_income(description))
@@ -225,6 +228,7 @@ class Position:
     closing_date: str = ""
     records: list[dict] = field(default_factory=list)
     derived_transfers: list[tuple[str, Decimal]] = field(default_factory=list)
+    capital_returns: list[tuple[str, Decimal]] = field(default_factory=list)
 
     @property
     def account(self):
@@ -266,7 +270,15 @@ class Position:
             if re.match(r"^(?:[A-Za-z]{3}\s*\d|\d+[-/])", line) or match_action(description):
                 raise ValueError("Missing or malformed transaction date")
             return
-        if re.match(r"^(?:return\s*of\s*capital|income\s*record\s*date\s*holdings)\b", rest, re.I):
+        capital = re.match(r"^return\s*of\s*capital\b", rest, re.I)
+        if capital:
+            # Prior-year disclosures affect cost, not units or cash.
+            amount, = numbers(rest[capital.end():].split(), 1)
+            if not self.code or amount <= 0:
+                raise ValueError("Unexpected return of capital")
+            self.capital_returns.append((date, amount))
+            return
+        if re.match(r"^income\s*record\s*date\s*holdings\b", rest, re.I):
             return
         if self.closing is not None:
             raise ValueError("Transaction after a closing balance, check the fund header")
@@ -415,6 +427,8 @@ def reconcile(position, seen):
         issues.append(f"{count} duplicate(s) of transactions in {filename}")
     for date, value in position.derived_transfers:
         issues.append(f"{date} Transfer In ${value} calculated from units and price, verified against Amount in")
+    for date, value in position.capital_returns:
+        issues.append(f"{date} Return of capital ${value:.2f} — review book cost separately, excluded from CSV")
 
     return rows, {
         "Source PDF": position.source, "Closing date": position.closing_date,
@@ -450,6 +464,7 @@ class Batch:
     rows: list[dict] = field(default_factory=list)
     checks: list[dict] = field(default_factory=list)
     errors: dict[Path, str] = field(default_factory=dict)
+    capital_returns: list[dict] = field(default_factory=list)
 
     @property
     def duplicates(self):
@@ -485,11 +500,17 @@ def process_files(paths, progress=None):
             # Commit a file's deduplication state only if every balance passes.
             # Otherwise a failed file could hide trades from a later valid copy.
             candidate_seen = seen.copy()
-            rows, checks = [], []
+            rows, checks, capital = [], [], []
             for position in read_statement(path):
                 new_rows, check = reconcile(position, candidate_seen)
                 rows.extend(new_rows)
                 checks.append(check)
+                for date, amount in position.capital_returns:
+                    key = ("return-of-capital", position.account_number, position.code, date, amount)
+                    if key not in candidate_seen:
+                        candidate_seen[key] = path.name
+                        capital.append({"Date": date, "Account": position.account, "Value": amount,
+                                        "Source PDF": path.name})
         except Exception as exc:
             message = str(exc).strip() or type(exc).__name__
             batch.errors[path] = message
@@ -504,6 +525,7 @@ def process_files(paths, progress=None):
         else:
             seen = candidate_seen
             batch.rows.extend(rows)
+            batch.capital_returns.extend(capital)
     return batch
 
 
@@ -530,6 +552,9 @@ def main(argv=None):
     try:
         if args.report:
             batch.save(args.report, report=True)
+        for entry in batch.capital_returns:
+            print(f"{entry['Date']} {entry['Account']} return of capital ${entry['Value']:.2f} "
+                  "requires separate book-cost review. Excluded from import CSV.")
         if batch.errors:
             for path, error in batch.errors.items():
                 print(f"{path}: {error}", file=sys.stderr)

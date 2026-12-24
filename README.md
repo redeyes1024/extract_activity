@@ -30,7 +30,7 @@ to import.
 | --- | --- |
 | **Accounts** | Add, edit or remove an RBC account number and its full GnuCash parent path, such as `Assets:Investments:TFSA`. Use **Show account numbers** to reveal the digits. |
 | **Transaction actions** | Add or edit an RBC activity label and choose **Buy**, **Reinvest** or **Withdraw**. Equivalent labels such as `IncomeReinvested` and `Income Reinvested` share a dropdown. |
-| **Transfers** | Set the cash subaccount name and reinvestment income account. |
+| **Transfers** | Set the cash subaccount name and separate income accounts for fund distributions and savings interest. |
 | **RESP grants** | Set the default income account and separate accounts for `Grant - 01`, `Grant - 02`, `PGQC - 01` and `PGQC - 02`. A blank field uses the default. Clear the checkbox if you already record the grant deposits in GnuCash. |
 
 **Save changes** validates the entries and writes the private `config.ini`
@@ -121,6 +121,18 @@ units. If a fund's `Transfer In` shows units and price but no dollar amount,
 the app calculates the amount to the nearest cent. It checks the resulting
 market value and the statement's **Amount in** total before accepting the
 transfer. The reconciliation report records this calculation in `Details`.
+The transaction amount can differ from the book cost carried into the fund.
+Check the investment details section for the book cost of transfers.
+
+**Return of capital** appears as a separate review tab when a statement
+reports it. The reconciliation report also lists the date and amount in
+`Details`. It can refer to the previous year. Check whether the original
+distribution and any subsequent adjustment are already in GnuCash.
+When a reinvested distribution is partly reclassified as return of capital,
+the adjustment reduces the fund's book cost and the previously recorded
+income without adding cash or changing units. Record it separately in
+GnuCash and check the next statement's book cost. The import CSV excludes
+these disclosures to avoid duplicating a payment.
 
 Overlapping PDFs are checked separately. The export includes each matching
 transaction once per batch, keeping the first copy in filename order.
@@ -135,7 +147,12 @@ event. The script has no history of earlier GnuCash imports.
   of each transaction. Purchases draw from `:Cash` and withdrawals return money there.
 - `Value` is dollars, `Price` is dollars per unit, and `Amount` is units traded.
   `SavingsDeposit` is a separate subaccount with no price or units.
-- By default, reinvestments use `Income:Dividends`. Numbered contributions
+- Fund reinvestments default to `Income:Dividends`. RBC's general income
+  label does not specify the distribution's exact composition. Savings
+  `Interest Reinvested` uses `Income:Interest Income:Savings Interest`.
+  Older configurations without an `interest` setting use this same default.
+  Check both account names in **Settings → Transfers** before importing.
+- Numbered contributions
   such as `Contribution - 01` use the `Contribution` action unless given a
   separate mapping. `Internal Contribution` and `Transfer In` default to
   `Buy` from `Cash`. These activities do not generate grant deposits.
@@ -143,6 +160,11 @@ event. The script has no history of earlier GnuCash imports.
   activity label in `[actions]`, ignoring spaces, hyphens and capitalization.
   It excludes balance lines, record-date holdings and returns of capital from
   the import.
+- Check the destination fund on the GnuCash import preview, especially
+  when a statement covers several funds. After import, compare each fund's
+  units at the closing date with the reconciliation report. An `OK` status
+  only confirms the extracted statement balances. The app does not read
+  your GnuCash book or check its opening positions.
 
 ## Tests and optional Linux build
 

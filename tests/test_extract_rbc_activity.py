@@ -43,6 +43,7 @@ class ExtractorTests(unittest.TestCase):
         example = app.load_config(app.PROJECT_ROOT / "config" / "config.example.ini")
         for key, value in {
             "ACCOUNT_MAP": accounts, "REINVEST_TRANSFER_ACCOUNT": "Income:Test",
+            "INTEREST_TRANSFER_ACCOUNT": "Income:Savings interest",
             "CASH_SUFFIX": "Cash", "RESP_GRANT": "Income:Grant",
             "GRANT_ACCOUNTS": {},
             "ACTION_MAP": dict(example["actions"]), "FUND_GRANTS": True, "CONFIG_ERROR": "",
@@ -257,7 +258,7 @@ class ExtractorTests(unittest.TestCase):
             "ClosingBalance 900.00", "ClosingBalance 910.00"
         )
         rows, check = app.reconcile(parse(text)[0], {})
-        self.assertEqual(rows[0]["Trancfer Account"], "Income:Test")
+        self.assertEqual(rows[0]["Trancfer Account"], "Income:Savings interest")
         self.assertEqual(check["Status"], "MISMATCH")
         self.assertEqual(check["Difference"], -10)
 
@@ -269,7 +270,7 @@ class ExtractorTests(unittest.TestCase):
             _, report = app.reconcile(parse(text)[0], {})
             self.assertEqual(report["Status"], status)
 
-    def test_unchanged_fund_ignores_roc_and_record_date(self):
+    def test_capital_is_reported_once_without_creating_shares_or_cash(self):
         text = "\n".join([
             FUNDS, FUND, "Dec312024 ReturnofCapital 0.19", "(0.0187000)", OPEN,
             "Dec 31 2024 Income Record Date Holdings 10.000",
@@ -278,6 +279,27 @@ class ExtractorTests(unittest.TestCase):
         rows, report = app.reconcile(parse(text)[0], {})
         self.assertFalse(rows)
         self.assertEqual(report["Status"], "OK")
+        self.assertIn("2024-12-31 Return of capital $0.19", report["Details"])
+        with patch.object(app, "read_statement", side_effect=lambda p: parse(text, p.name)):
+            batch = app.process_files(["one.pdf", "two.pdf"])
+        self.assertFalse(batch.rows)
+        self.assertEqual(batch.capital_returns, [
+            {"Date": "2024-12-31", "Account": "Assets:Test:RBF1234",
+             "Value": Decimal("0.19"), "Source PDF": "one.pdf"}])
+        with self.assertRaises(ValueError):
+            parse(text.replace("0.19", "unknown"))
+
+    def test_second_fund_reinvestment_stays_in_its_fund(self):
+        first = mutual().replace("RBF1234", "RBF460")
+        second = "\n".join(["Index fund (RBF556)", "Opening Balance 30 41.662 1249.86",
+                            "Dec192025 Income Record Date Holdings 41.662",
+                            "Dec192025 Income Reinvested 29.66 26.6858 1.111 42.773 1141.43",
+                            "Dec312025 Closing Balance 30 42.773 1283.19"])
+        _, position = parse(first + "\n" + second)
+        rows, report = app.reconcile(position, {})
+        self.assertEqual(report["Status"], "OK")
+        self.assertEqual(rows[0]["Account"], "Assets:Test:RBF556")
+        self.assertEqual(rows[0]["Trancfer Account"], "Income:Test")
 
     def test_batch_export_only_publishes_after_all_files_pass(self):
         with tempfile.TemporaryDirectory() as folder:
