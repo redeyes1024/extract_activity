@@ -1,8 +1,17 @@
-.venv
+# Python and generated build files
+.venv/
 __pycache__/
-build/
-dist/
-statements/*
-*.csv
+*.py[cod]
+.pytest_cache/
+/build/
+/dist/
+/rbc_parser
 
-rbc_parser
+# Local accounts, bank statements and generated exports
+/config.ini
+/config/config.ini
+/statements/*
+!/statements/.gitkeep
+/results/*
+!/results/.gitkeep
+*.csv

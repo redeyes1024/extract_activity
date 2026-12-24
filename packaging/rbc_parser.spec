@@ -2,7 +2,7 @@
 
 
 a = Analysis(
-    ['extract_rbc_activity.py'],
+    ['../src/extract_rbc_activity.py'],
     pathex=[],
     binaries=[],
     datas=[],
