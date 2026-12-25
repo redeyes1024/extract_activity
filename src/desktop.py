@@ -8,12 +8,15 @@ import gi
 
 gi.require_version("Gtk", "3.0")
 gi.require_version("Gdk", "3.0")
-from gi.repository import Gdk, GLib, GObject, Gtk, Pango
+gi.require_version("GdkPixbuf", "2.0")
+from gi.repository import Gdk, GdkPixbuf, GLib, GObject, Gtk, Pango
 
 if __package__:
+    from .launcher import APP_ID, APP_NAME, ICON, WINDOW_CLASS
     from .settings_page import SettingsPage
     from .widgets import button, label, line, page_heading, style
 else:
+    from launcher import APP_ID, APP_NAME, ICON, WINDOW_CLASS
     from settings_page import SettingsPage
     from widgets import button, label, line, page_heading, style
 
@@ -39,6 +42,10 @@ NUMERIC = {
     "Opening", "Change", "Calculated closing", "Statement closing", "Difference",
     "Transactions", "Duplicates skipped",
 }
+
+
+def app_icon(size):
+    return GdkPixbuf.Pixbuf.new_from_file_at_scale(str(ICON), size, size, True)
 
 
 def size_text(size):
@@ -112,9 +119,9 @@ class Extractor(Gtk.Box):
         self.first = self.step("1", "Statements")
         self.second = self.step("2", "Results")
         divider = style(Gtk.Box(valign=Gtk.Align.CENTER), "divider")
-        title = label("Statement Extractor", "brand")
+        title = label(APP_NAME, "brand")
         title.set_hexpand(True)
-        mark = Gtk.Image.new_from_file(str(ASSETS / "mark.svg"))
+        mark = Gtk.Image.new_from_pixbuf(app_icon(36))
         self.settings_button = button("Settings", "emblem-system-symbolic",
                                       self.open_settings, "settings-button")
         self.navigation = line(self.first, divider, self.second, self.settings_button, gap=14)
@@ -444,11 +451,14 @@ def apply_style():
 
 
 def launch(process_files, edit_settings):
+    GLib.set_prgname(APP_ID)
+    GLib.set_application_name(APP_NAME)
+    Gdk.set_program_class(WINDOW_CLASS)
     if not Gtk.init_check([])[0]:
         raise SystemExit("A desktop display is required. Use --help for command-line options.")
     apply_style()
-    window = Gtk.Window(title="Statement Extractor — RBC to GnuCash")
-    window.set_icon_from_file(str(ASSETS / "mark.svg"))
+    Gtk.Window.set_default_icon_list([app_icon(size) for size in (16, 24, 32, 48, 64, 128, 256)])
+    window = Gtk.Window(title=f"{APP_NAME} — RBC to GnuCash")
     window.set_default_size(1050, 690)
     window.set_size_request(760, 540)
     window.set_position(Gtk.WindowPosition.CENTER)

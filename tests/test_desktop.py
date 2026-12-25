@@ -12,6 +12,14 @@ from src import extract_rbc_activity as app
 from tests.test_extract_rbc_activity import FUND, mutual, parse
 
 
+class IconTests(unittest.TestCase):
+    def test_icon_scales_for_menu_header_and_task_switcher(self):
+        for size in (16, 36, 64, 256):
+            icon = ui.app_icon(size)
+            self.assertEqual((icon.get_width(), icon.get_height()), (size, size))
+            self.assertTrue(icon.get_has_alpha())
+
+
 @unittest.skipUnless(ui.Gtk.init_check([])[0], "GTK display unavailable")
 class DesktopTests(unittest.TestCase):
     @classmethod

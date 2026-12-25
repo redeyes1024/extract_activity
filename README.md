@@ -6,6 +6,10 @@ GnuCash CSV. It processes PDFs locally and saves files only when you ask.
 ## Use the desktop app
 
 Open `dist/rbc_parser` or run `./dist/rbc_parser` from the project directory.
+To add **Statement Extractor** and its icon to your Linux applications menu,
+run `./dist/rbc_parser --install-launcher` once. Run it again if you move
+the executable. The launcher is installed for your user account only.
+
 On first use, open **Settings** in the upper right to add your accounts.
 
 1. The list starts empty. Click **Add PDFs** or drop PDFs onto the table.

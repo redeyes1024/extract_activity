@@ -533,10 +533,25 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("files", type=Path, nargs="*", help="PDF files, or omit to open the desktop app")
     mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--install-launcher", action="store_true",
+                      help="Add Statement Extractor to your Linux applications menu")
     mode.add_argument("--check", action="store_true", help="Check PDFs without saving transactions")
     mode.add_argument("-o", "--output", type=Path, help="Destination for the GnuCash CSV")
     parser.add_argument("--report", type=Path, help="Optional destination for the reconciliation CSV")
     args = parser.parse_args(argv)
+    if args.install_launcher:
+        if args.files or args.report:
+            parser.error("Run --install-launcher without statements or a report.")
+        from gi.repository import GLib
+        if __package__:
+            from .launcher import install_launcher
+        else:
+            from launcher import install_launcher
+        try:
+            print(f"Installed {install_launcher()}")
+        except (OSError, GLib.Error) as exc:
+            parser.error(str(exc))
+        return 0
     if not args.files:
         if args.check or args.output or args.report:
             parser.error("Select one or more PDF files for command-line processing")
