@@ -37,8 +37,24 @@ BALANCES = [
     ("Transactions", "Transactions", 145), ("Duplicates skipped", "Duplicates", 130),
     ("Details", "Details", 475),
 ]
+BROKER_TRADES = [
+    ("Date", "Date", 114), ("Action", "Action", 124), ("Symbol", "ETF", 82),
+    ("Value", "Value (CAD)", 130), ("Units", "Units", 92), ("Price", "Price (CAD)", 130),
+    ("Account", "Account", 360), ("Transfer Account", "Transfer account", 360),
+    ("Settlement Date", "Settlement", 128), ("Description", "Description", 350),
+]
+PORTFOLIO = [
+    ("Account", "Account", 410), ("Measure", "Measure", 110),
+    ("Change", "Net change", 130), ("Details", "Details", 335),
+]
+EXCLUSIONS = [
+    ("Status", "Reason", 140), ("Date", "Activity date", 130),
+    ("Settlement Date", "Settlement", 125), ("Value", "CAD", 110),
+    ("Account", "Account", 390), ("Symbol", "ETF", 82),
+    ("Source CSV", "File", 305), ("Details", "Details", 485),
+]
 NUMERIC = {
-    "Value", "Price", "Amount", "Units you own (post)", "Total value ($)",
+    "Value", "Price", "Amount", "Units", "Units you own (post)", "Total value ($)",
     "Opening", "Change", "Calculated closing", "Statement closing", "Difference",
     "Transactions", "Duplicates skipped",
 }
@@ -168,10 +184,12 @@ class Extractor(Gtk.Box):
 
     def selection_page(self):
         self.add_button = button("Add PDFs", "list-add-symbolic", self.browse, "primary")
+        self.add_csv = button("Add CSVs", "list-add-symbolic", lambda: self.browse(True), "primary")
+        self.add_csv.set_tooltip_text("RBC Direct Investing activity exports (CAD)")
         self.remove_button = button("Remove", "edit-delete-symbolic", self.remove_selected)
-        self.remove_button.set_tooltip_text("Remove selected PDFs from this list (Delete)")
-        heading = page_heading("Investment statements", "Select RBC PDFs to prepare for GnuCash.",
-                               self.remove_button, self.add_button)
+        self.remove_button.set_tooltip_text("Remove selected files from this list (Delete)")
+        heading = page_heading("Investment activity", "Choose RBC statements or Direct Investing activity.",
+                               self.remove_button, self.add_button, self.add_csv)
         # Use the original byte count for sorting and keep the path separate from the name.
         self.files = Gtk.ListStore(str, GObject.TYPE_UINT64, str, str, str, str)
         self.view = table(self.files)
@@ -187,8 +205,8 @@ class Extractor(Gtk.Box):
         panel.add(scroll(self.view))
         self.empty = line(
             Gtk.Image.new_from_file(str(ASSETS / "documents.svg")),
-            label("Drop statement PDFs here", "empty-title"),
-            label("Or select Add PDFs to browse your files.", "subtitle"),
+            label("Drop PDF statements or Direct Investing CSVs here", "empty-title"),
+            label("Process one file type at a time.", "subtitle"),
             vertical=True, gap=9,
         )
         for child in self.empty:
@@ -215,7 +233,9 @@ class Extractor(Gtk.Box):
         selected = self.view.get_selection().count_selected_rows()
         self.remove_button.set_sensitive(not self.busy and selected > 0)
         self.process_button.set_sensitive(not self.busy and count > 0)
-        self.add_button.set_sensitive(not self.busy)
+        suffix = Path(self.files[0][2]).suffix.lower() if count else None
+        self.add_button.set_sensitive(not self.busy and suffix != ".csv")
+        self.add_csv.set_sensitive(not self.busy and suffix != ".pdf")
         self.settings_button.set_sensitive(not self.busy)
         self.empty.set_visible(not count)
         self.spinner.set_visible(self.busy)
@@ -224,17 +244,17 @@ class Extractor(Gtk.Box):
             summary = f"{count} {'file' if count == 1 else 'files'}  ·  {total}"
             self.summary.set_text(summary if count else "No files added")
 
-    def browse(self):
-        dialog = Gtk.FileChooserDialog(title="Add RBC statements",
+    def browse(self, brokerage=False):
+        dialog = Gtk.FileChooserDialog(title="Add Direct Investing activity" if brokerage else "Add RBC statements",
                                        transient_for=self.get_toplevel(),
                                        action=Gtk.FileChooserAction.OPEN)
-        dialog.add_buttons("Cancel", Gtk.ResponseType.CANCEL, "Add PDFs", Gtk.ResponseType.OK)
+        dialog.add_buttons("Cancel", Gtk.ResponseType.CANCEL, "Add CSVs" if brokerage else "Add PDFs", Gtk.ResponseType.OK)
         dialog.set_select_multiple(True)
         dialog.set_default_response(Gtk.ResponseType.OK)
-        pdfs = Gtk.FileFilter()
-        pdfs.set_name("PDF statements")
-        pdfs.add_pattern("*.[pP][dD][fF]")
-        dialog.add_filter(pdfs)
+        file_filter = Gtk.FileFilter()
+        file_filter.set_name("Direct Investing CSVs" if brokerage else "PDF statements")
+        file_filter.add_pattern("*.[cC][sS][vV]" if brokerage else "*.[pP][dD][fF]")
+        dialog.add_filter(file_filter)
         paths = dialog.get_filenames() if dialog.run() == Gtk.ResponseType.OK else []
         dialog.destroy()
         self.add_files(paths)
@@ -254,8 +274,10 @@ class Extractor(Gtk.Box):
             if str(path) in known:
                 continue
             try:
-                if path.suffix.lower() != ".pdf" or not path.is_file():
-                    raise ValueError("Choose a local PDF file.")
+                if path.suffix.lower() not in (".pdf", ".csv") or not path.is_file():
+                    raise ValueError("Choose a local PDF or Direct Investing CSV.")
+                if len(self.files) and Path(self.files[0][2]).suffix.lower() != path.suffix.lower():
+                    raise ValueError("Process PDFs and CSVs separately.")
                 size = path.stat().st_size
             except (OSError, ValueError) as error:
                 errors.append(f"{path.name}: {error}")
@@ -282,7 +304,7 @@ class Extractor(Gtk.Box):
         self.update_selection()
 
     def start(self):
-        if self.busy or not self.files:
+        if self.busy or not len(self.files):
             return
         paths = [Path(row[2]) for row in self.files]
         self.busy = True
@@ -328,16 +350,31 @@ class Extractor(Gtk.Box):
             noun = "duplicate" if batch.duplicates == 1 else "duplicates"
             summary += f"  ·  {batch.duplicates} {noun} skipped"
         report = button("Save report", "document-save-symbolic", lambda: self.save(report=True))
-        heading = page_heading("Processing results", summary, report)
+        if batch.brokerage:
+            summary += f"  ·  {len(batch.contributions)} contributions excluded"
+        heading = page_heading("Direct Investing" if batch.brokerage else "Processing results", summary, report)
         body = style(line(heading, vertical=True, gap=18), "body")
         if batch.errors:
             body.add(self.error_list())
 
-        tabs = Gtk.Notebook(vexpand=True)
-        for title, records, columns, empty in [
+        tabs = Gtk.Notebook(vexpand=True, scrollable=True)
+        pages = [
             ("Transactions", batch.rows, TRANSACTIONS, "No transactions to download."),
             ("Reconciliation", batch.checks, BALANCES, "No balances found."),
-        ]:
+        ]
+        if batch.brokerage:
+            trades = [dict(row, Units=row["Amount"] if row["Price"] else "") for row in batch.rows]
+            changes = [row for row in batch.checks if row["Status"] == "Activity"]
+            pages = [
+                ("Transactions", trades, BROKER_TRADES, "No transactions to download."),
+                ("Portfolio changes", changes, PORTFOLIO, "No activity found."),
+                ("Excluded", batch.excluded, EXCLUSIONS, "No rows excluded."),
+            ]
+            note = label("Changes include contributions. Check excluded transfers against chequing "
+                         "and verify the date range against previous imports.", "muted")
+            note.set_line_wrap(True)
+            body.add(note)
+        for title, records, columns, empty in pages:
             tabs.append_page(preview(records, columns, empty),
                              Gtk.Label(label=f"{title} ({len(records)})"))
         if batch.capital_returns:
@@ -407,6 +444,14 @@ class Extractor(Gtk.Box):
         return accepted
 
     def save(self, report=False):
+        if not report and self.batch.contributions:
+            if not self.message(
+                "Have you recorded the contributions in GnuCash?",
+                "The transfers listed under Excluded will stay out of the CSV. "
+                "Check each one against chequing using its amount and activity or settlement date.",
+                "Transfers verified",
+            ):
+                return
         if not report and self.batch.errors:
             if not self.message(
                 "Download a partial export?",
@@ -421,8 +466,8 @@ class Extractor(Gtk.Box):
         )
         dialog.add_buttons("Cancel", Gtk.ResponseType.CANCEL, "Save", Gtk.ResponseType.OK)
         dialog.set_default_response(Gtk.ResponseType.OK)
-        dialog.set_current_name("rbc_activity_extract_reconciliation.csv" if report
-                                else "rbc_activity_extract.csv")
+        name = "rbc_direct_investing" if self.batch.brokerage else "rbc_activity_extract"
+        dialog.set_current_name(name + ("_reconciliation.csv" if report else ".csv"))
         while dialog.run() == Gtk.ResponseType.OK:
             path = Path(dialog.get_filename())
             if path.suffix.lower() != ".csv":

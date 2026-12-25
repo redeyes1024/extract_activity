@@ -15,8 +15,12 @@ from tempfile import NamedTemporaryFile
 import pdfplumber
 
 if __package__:
+    from . import direct_investing as direct
+    from .configuration import direct_mappings, direct_rows
     from .configuration import DEFAULT_INTEREST, GRANTS, Settings, grant_accounts, load_config, normalized
 else:
+    import direct_investing as direct
+    from configuration import direct_mappings, direct_rows
     from configuration import DEFAULT_INTEREST, GRANTS, Settings, grant_accounts, load_config, normalized
 
 
@@ -37,6 +41,7 @@ PROJECT_ROOT, CONFIG_PATH = project_paths()
 
 
 def apply_config(config):
+    global DIRECT_ROWS
     global ACCOUNT_MAP, ACTION_MAP, REINVEST_TRANSFER_ACCOUNT, CASH_SUFFIX, RESP_GRANT
     global FUND_GRANTS, GRANT_ACCOUNTS, CONFIG_ERROR, INTEREST_TRANSFER_ACCOUNT
     # Resolve the whole configuration before replacing the active mappings.
@@ -48,6 +53,7 @@ def apply_config(config):
         {normalized(label): account for label, account in grant_accounts(config).items() if account},
         config.get("transfer_accounts", "interest", fallback=DEFAULT_INTEREST),
     )
+    DIRECT_ROWS = direct_rows(config)
     CONFIG_ERROR = ""
 
 
@@ -465,29 +471,56 @@ class Batch:
     checks: list[dict] = field(default_factory=list)
     errors: dict[Path, str] = field(default_factory=dict)
     capital_returns: list[dict] = field(default_factory=list)
+    brokerage: bool = False
+    excluded: list[dict] = field(default_factory=list)
+
+    @property
+    def contributions(self):
+        return [row for row in self.excluded if row["Status"] == "Contribution"]
 
     @property
     def duplicates(self):
+        if self.brokerage:
+            return len(self.excluded) - len(self.contributions)
         return sum(check.get("Duplicates skipped", 0) for check in self.checks)
 
     def save(self, path, *, report=False, allow_partial=False):
         path = Path(path)
-        if path.suffix.lower() != ".csv" or path.resolve() in self.files:
-            raise ValueError("Choose a CSV file, separate from your statement PDFs.")
+        if path.suffix.lower() != ".csv" or any(path.resolve() == f.resolve() for f in self.files):
+            raise ValueError("Choose a CSV file separate from your input files.")
         if not report:
             if self.errors and not allow_partial:
                 raise ValueError("Some statements failed validation. Review the errors first.")
             if not self.rows:
                 raise ValueError("No transactions to export.")
-        write_csv(path, REPORT_COLUMNS if report else COLUMNS,
-                  self.checks if report else self.rows)
+        if self.brokerage:
+            write_csv(path, direct.REPORT_COLUMNS if report else direct.COLUMNS,
+                      self.checks + self.excluded if report else self.rows)
+        else:
+            write_csv(path, REPORT_COLUMNS if report else COLUMNS,
+                      self.checks if report else self.rows)
 
 
 def process_files(paths, progress=None):
-    """Reconcile each selected PDF independently without reading or writing a directory."""
+    """Process one source format per batch so GnuCash column mappings stay distinct."""
     files = sorted({Path(path).absolute() for path in paths},
                    key=lambda path: (path.name, str(path)))
     batch = Batch(files)
+    if any(path.suffix.lower() == ".csv" for path in files):
+        batch.brokerage = True
+        try:
+            if any(path.suffix.lower() != ".csv" for path in files):
+                raise ValueError("Process PDF statements and Direct Investing CSVs separately.")
+            if CONFIG_ERROR:
+                raise ValueError(CONFIG_ERROR)
+            mappings = direct_mappings(*DIRECT_ROWS, CASH_SUFFIX)
+        except ValueError as error:
+            batch.errors = {path: str(error) for path in files}
+            batch.checks = [{"Source CSV": path.name, "Status": "ERROR", "Details": str(error)}
+                            for path in files]
+            return batch
+        direct.populate(batch, mappings, CASH_SUFFIX, progress)
+        return batch
     seen = {}
     for index, path in enumerate(files, 1):
         if progress:
@@ -531,11 +564,11 @@ def process_files(paths, progress=None):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("files", type=Path, nargs="*", help="PDF files, or omit to open the desktop app")
+    parser.add_argument("files", type=Path, nargs="*", help="PDF statements or Direct Investing CSVs, or omit for the desktop app")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--install-launcher", action="store_true",
                       help="Add Statement Extractor to your Linux applications menu")
-    mode.add_argument("--check", action="store_true", help="Check PDFs without saving transactions")
+    mode.add_argument("--check", action="store_true", help="Check files without saving transactions")
     mode.add_argument("-o", "--output", type=Path, help="Destination for the GnuCash CSV")
     parser.add_argument("--report", type=Path, help="Optional destination for the reconciliation CSV")
     args = parser.parse_args(argv)
@@ -554,7 +587,7 @@ def main(argv=None):
         return 0
     if not args.files:
         if args.check or args.output or args.report:
-            parser.error("Select one or more PDF files for command-line processing")
+            parser.error("Select PDF statements or Direct Investing CSVs for command-line processing")
         if __package__:
             from .desktop import launch
         else:
@@ -575,8 +608,16 @@ def main(argv=None):
                 print(f"{path}: {error}", file=sys.stderr)
             print("Validation failed. No import CSV written.", file=sys.stderr)
             return 1
-        print(f"All {len(batch.checks)} balances matched. {len(batch.rows)} import rows. "
-              f"Skipped {batch.duplicates} duplicates.")
+        if batch.brokerage:
+            for row in batch.contributions:
+                print(f"Excluded {row['Account']} contribution ${row['Value']:.2f} "
+                      f"{row['Date']} (settled {row['Settlement Date']}). Verify in chequing.")
+            for row in batch.checks:
+                print(f"{row['Account']} change {row['Change']} {row['Measure']}")
+            print("Changes include contributions. No previous imports or opening balances checked.")
+        else:
+            print(f"All {len(batch.checks)} balances matched.")
+        print(f"{len(batch.rows)} import rows. Skipped {batch.duplicates} duplicates.")
         if args.output and batch.rows:
             batch.save(args.output)
             print(f"Saved transactions to {args.output}")

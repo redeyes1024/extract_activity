@@ -9,6 +9,7 @@ from unittest.mock import Mock, patch
 
 from src import desktop as ui
 from src import extract_rbc_activity as app
+from tests.test_direct_investing import activity, BUY, CON, DIST, REI, MAPPINGS
 from tests.test_extract_rbc_activity import FUND, mutual, parse
 
 
@@ -161,6 +162,54 @@ class DesktopTests(unittest.TestCase):
         self.panel.settings_button.clicked()
         self.assertEqual(self.panel.pages.get_visible_child_name(), "settings")
         return self.panel.pages.get_child_by_name("settings")
+
+    def test_direct_investing_selection_preview_and_confirmation(self):
+        source = activity(self.root / "broker.CSV", [CON, BUY, DIST, REI])
+        with patch.object(ui.Gtk, "FileChooserDialog") as chooser:
+            chooser.return_value.run.return_value = ui.Gtk.ResponseType.OK
+            chooser.return_value.get_filenames.return_value = [str(source)]
+            self.panel.add_csv.clicked()
+        self.assertFalse(self.panel.add_button.get_sensitive())
+        with patch.object(self.panel, "message") as alert:
+            self.panel.add_files([self.small])
+            alert.assert_called_once()
+        with patch.multiple(app, CONFIG_ERROR="", DIRECT_ROWS=MAPPINGS, CASH_SUFFIX="Cash"):
+            self.process()
+        self.assertEqual(len(self.panel.batch.rows), 3)
+        self.assertEqual(len(self.panel.batch.contributions), 1)
+        with patch.object(self.panel, "message", return_value=False), \
+             patch.object(ui.Gtk, "FileChooserDialog") as chooser:
+            self.panel.download.clicked()
+            chooser.assert_not_called()
+        export = self.root / "export.csv"
+        with patch.object(self.panel, "message", return_value=True), \
+             patch.object(ui.Gtk, "FileChooserDialog") as chooser:
+            chooser.return_value.run.return_value = ui.Gtk.ResponseType.OK
+            chooser.return_value.get_filename.return_value = str(export)
+            self.panel.download.clicked()
+        self.assertEqual(len(export.read_text().splitlines()), 4)
+        self.panel.go_back()
+        self.panel.view.get_selection().select_all()
+        self.panel.remove_selected()
+        self.assertTrue(self.panel.add_button.get_sensitive())
+
+    def test_direct_investing_settings(self):
+        editor = self.open_settings()
+        editor.broker_accounts.add_button.clicked()
+        number, parent, income = editor.broker_accounts.rows[0]
+        self.assertFalse(number.get_visibility())
+        for field, value in zip((number, parent, income), MAPPINGS[0][0]):
+            field.set_text(value)
+        editor.etfs.add_button.clicked()
+        symbol, path = editor.etfs.rows[-1]
+        symbol.set_text("ABC")
+        editor.save_button.clicked()
+        self.assertEqual(editor.tabs.get_current_page(), 5)
+        path.set_text("ETFs:ABC")
+        editor.save_button.clicked()
+        editor = self.open_settings()
+        self.assertEqual(editor.broker_accounts.values(), MAPPINGS[0])
+        self.assertIn(("ABC", "ETFs:ABC"), editor.etfs.values())
 
     def test_settings_controls_save_and_reload(self):
         panel = self.panel

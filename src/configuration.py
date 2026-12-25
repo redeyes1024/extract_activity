@@ -13,6 +13,7 @@ ACTIONS = ("Buy", "Reinvest", "Withdraw")
 DEFAULT_INTEREST = "Income:Interest Income:Savings Interest"
 GRANTS = "governement_grants"  # Historical spelling used in existing INI files.
 GRANT_LABELS = ("Grant - 01", "Grant - 02", "PGQC - 01", "PGQC - 02")
+DIRECT_SECTIONS = ("direct_investing", "direct_income", "direct_etfs")
 
 
 def normalized(text):
@@ -73,6 +74,38 @@ def check_path(value, field, title, row=None):
         raise InvalidSetting(field, f"Enter a valid {title} without empty account names.", row)
 
 
+def direct_rows(config):
+    parents, income, etfs = (dict(config[s]) if s in config else {} for s in DIRECT_SECTIONS)
+    return ([(key, parents.get(key, ""), income.get(key, ""))
+             for key in dict.fromkeys([*parents, *income])], list(etfs.items()))
+
+
+def direct_mappings(accounts, securities, cash):
+    """Keep brokerage accounts independent of PDF fund mappings, including on restore."""
+    parents, income, etfs = {}, {}, {}
+    for index, row in enumerate(accounts):
+        number, parent, distributions = (s.strip() for s in row)
+        if not re.fullmatch(r"[0-9]{6,12}", number) or number in parents:
+            raise InvalidSetting("broker_number", "Enter a unique 6 to 12 digit broker account number.", index)
+        check_path(parent, "broker_parent", "broker parent account", index)
+        if parent in parents.values():
+            raise InvalidSetting("broker_parent", "Use a separate parent for each brokerage account.", index)
+        check_path(distributions, "broker_income", "ETF distribution income account", index)
+        parents[number], income[number] = parent, distributions
+    for index, (symbol, path) in enumerate(securities):
+        symbol, path = symbol.strip().upper(), path.strip()
+        if not re.fullmatch(r"[A-Z0-9][A-Z0-9.-]{0,24}", symbol) or symbol in etfs:
+            raise InvalidSetting("etf_symbol", "Enter a unique CAD ETF symbol.", index)
+        check_path(path, "etf_path", "relative ETF account path", index)
+        if path in etfs.values() or path.split(":")[0] == cash:
+            raise InvalidSetting("etf_path", "Use a separate account for each security and cash.", index)
+        etfs[symbol] = path
+    for index, account in enumerate(income.values()):
+        if any(account == parent or account.startswith(parent + ":") for parent in parents.values()):
+            raise InvalidSetting("broker_income", "Keep distribution income outside the brokerage assets.", index)
+    return parents, income, etfs
+
+
 def write_settings(file, config, original):
     """Update the single-line mapping fields while retaining comments and other sections."""
     if original is None:
@@ -81,6 +114,7 @@ def write_settings(file, config, original):
 
     pending = {
         "accounts": dict(config["accounts"]),
+        **{section: dict(config[section]) for section in DIRECT_SECTIONS if section in config},
         "actions": dict(config["actions"]),
         "transfer_accounts": {key: config["transfer_accounts"][key]
                               for key in ("cash_suffix", "reinvest", "interest")},
@@ -108,7 +142,7 @@ def write_settings(file, config, original):
                 key = option[2].strip()
                 if key in pending[section]:
                     line = option[1] + pending[section].pop(key)
-                elif section in ("accounts", "actions"):
+                elif section in ("accounts", "actions", *DIRECT_SECTIONS):
                     continue  # Deleted or renamed mapping
         file.write("\n" * blank_lines + line + "\n")
         blank_lines = 0
@@ -143,6 +177,7 @@ class Settings:
             if not config.has_section(section):
                 config.add_section(section)
         self.accounts = list(config["accounts"].items())
+        self.broker_accounts, self.etfs = direct_rows(config)
         self.cash_suffix = config.get("transfer_accounts", "cash_suffix", fallback="Cash")
         self.reinvest = config.get("transfer_accounts", "reinvest", fallback="Income:Dividends")
         self.interest = config.get("transfer_accounts", "interest", fallback=DEFAULT_INTEREST)
@@ -200,7 +235,7 @@ class Settings:
                 raise InvalidSetting("number", "This RBC account number is already listed.", index)
             check_path(account, "account", "GnuCash parent account", index)
             numbers[number] = account
-        if not numbers:
+        if not numbers and not self.broker_accounts:
             raise InvalidSetting("number", "Add at least one RBC account.")
 
         actions = {}
@@ -247,6 +282,10 @@ class Settings:
                 raise InvalidSetting("grant_account", "The grant income account cannot be the receiving cash account.")
 
         config = deepcopy(self.config)
+        mappings = direct_mappings(self.broker_accounts, self.etfs, cash)
+        for section, values in zip(DIRECT_SECTIONS, mappings):
+            if values or section in config:
+                config[section] = values
         config["accounts"] = numbers
         config["actions"] = actions
         config["transfer_accounts"]["cash_suffix"] = cash

@@ -52,18 +52,28 @@ def reveal(widget):
 class MappingTable(Gtk.Box):
     """Editable account or action rows, with controls outside the scrolling list."""
 
-    def __init__(self, values, *, accounts):
+    def __init__(self, values, *, accounts=False, brokerage=False, etfs=False):
         super().__init__(orientation=Gtk.Orientation.VERTICAL, spacing=14)
         style(self, "settings-tab")
-        self.accounts = accounts
+        self.accounts = accounts or brokerage
+        self.brokerage = brokerage
+        self.etfs = etfs
         self.rows = []
         self.grid = Gtk.Grid(column_spacing=12, row_spacing=9, valign=Gtk.Align.START)
-        if accounts:
+        if self.accounts:
             headers = ("RBC account number", "GnuCash parent account")
+            if brokerage:
+                headers += ("ETF distribution income",)
             self.show_numbers = Gtk.CheckButton(label="Show account numbers", hexpand=True)
             self.show_numbers.connect("toggled", self.toggle_numbers)
             toolbar = self.show_numbers
             caption = "Add account"
+        elif etfs:
+            headers = ("RBC symbol", "Path under each Direct Investing account")
+            toolbar = label("Only add CAD ETFs. Create each security in GnuCash first.", "muted")
+            toolbar.set_line_wrap(True)
+            toolbar.set_hexpand(True)
+            caption = "Add ETF"
         else:
             headers = ("RBC activity", "GnuCash action")
             toolbar = label("Spaces, hyphens and capitalization are ignored.", "muted")
@@ -75,14 +85,14 @@ class MappingTable(Gtk.Box):
         for col, text in enumerate(headers):
             self.grid.attach(label(text, "field-title"), col, 0, 1, 1)
         self.add(scroller(self.grid))
-        for key, value in values:
-            self.append(key, value)
+        for row in values:
+            self.append(*row)
 
     def toggle_numbers(self, check):
-        for number, _ in self.rows:
-            number.set_visibility(check.get_active())
+        for row in self.rows:
+            row[0].set_visibility(check.get_active())
 
-    def append(self, key, value):
+    def append(self, key, value, income=""):
         first = entry(key, "123456789" if self.accounts else "Activity from statement", self.headers[0])
         if self.accounts:
             first.set_hexpand(False)
@@ -90,6 +100,14 @@ class MappingTable(Gtk.Box):
             first.set_input_purpose(Gtk.InputPurpose.DIGITS)
             first.set_visibility(self.show_numbers.get_active())
             second = entry(value, "Assets:Investments:TFSA", self.headers[1])
+            if self.brokerage:
+                second.set_width_chars(14)
+                third = entry(income, "Income:Investments:TFSA:ETF Distributions", self.headers[2])
+                third.set_width_chars(14)
+        elif self.etfs:
+            first.set_placeholder_text("XDV")
+            first.set_hexpand(False)
+            second = entry(value, "ETFs:XDV", self.headers[1])
         else:
             second = Gtk.ComboBoxText()
             second.set_size_request(180, -1)
@@ -100,7 +118,7 @@ class MappingTable(Gtk.Box):
             for option in options:
                 second.append_text(option)
             second.set_active(options.index(value) if value else -1)
-        row = (first, second)
+        row = (first, second, third) if self.brokerage else (first, second)
         remove = style(Gtk.Button.new_from_icon_name("edit-delete-symbolic", Gtk.IconSize.BUTTON),
                        "remove-row")
         remove.set_tooltip_text("Remove account" if self.accounts else "Remove mapping")
@@ -111,7 +129,7 @@ class MappingTable(Gtk.Box):
         return first
 
     def add_row(self):
-        first = self.append("", "" if self.accounts else "Buy")
+        first = self.append("", "" if self.accounts or self.etfs else "Buy")
         self.grid.show_all()
         reveal(first)
 
@@ -121,8 +139,8 @@ class MappingTable(Gtk.Box):
         self.grid.remove_row(index + 1)
 
     def values(self):
-        return [(first.get_text(), second.get_text() if self.accounts else second.get_active_text())
-                for first, second in self.rows]
+        return [tuple(field.get_text() if isinstance(field, Gtk.Entry) else field.get_active_text()
+                      for field in row) for row in self.rows]
 
 
 class SettingsPage(Gtk.Box):
@@ -140,7 +158,7 @@ class SettingsPage(Gtk.Box):
         self.restore_button.set_tooltip_text("Open a backup for review before saving.")
         self.add(page_heading("Settings", "Changes apply the next time you process statements.",
                               self.backup_button, self.restore_button))
-        self.tabs = Gtk.Notebook(vexpand=True)
+        self.tabs = Gtk.Notebook(vexpand=True, scrollable=True)
         self.add(style(line(self.tabs), "panel"))
 
         self.cancel = button("Cancel", "go-previous-symbolic", lambda: self.on_close(False))
@@ -161,10 +179,14 @@ class SettingsPage(Gtk.Box):
             page.destroy()
         self.accounts = MappingTable(draft.accounts, accounts=True)
         self.actions = MappingTable(draft.actions, accounts=False)
-        self.tabs.append_page(self.accounts, Gtk.Label(label="Accounts"))
+        self.tabs.append_page(self.accounts, Gtk.Label(label="PDF accounts"))
         self.tabs.append_page(self.actions, Gtk.Label(label="Transaction actions"))
         self.tabs.append_page(self.transfer_fields(), Gtk.Label(label="Transfers"))
         self.tabs.append_page(self.grant_fields(), Gtk.Label(label="RESP grants"))
+        self.broker_accounts = MappingTable(draft.broker_accounts, brokerage=True)
+        self.etfs = MappingTable(draft.etfs, etfs=True)
+        self.tabs.append_page(self.broker_accounts, Gtk.Label(label="Direct Investing"))
+        self.tabs.append_page(self.etfs, Gtk.Label(label="CAD ETFs"))
         self.tabs.set_sensitive(not draft.load_failed)
         self.save_button.set_sensitive(not draft.load_failed)
         self.tabs.show_all()
@@ -287,7 +309,13 @@ class SettingsPage(Gtk.Box):
         return scroller(form)
 
     def focus_error(self, error):
-        if error.field in ("number", "account", "label", "action"):
+        if error.field.startswith(("broker_", "etf_")):
+            broker = error.field.startswith("broker_")
+            self.tabs.set_current_page(4 if broker else 5)
+            table = self.broker_accounts if broker else self.etfs
+            fields = ("broker_number", "broker_parent", "broker_income") if broker else ("etf_symbol", "etf_path")
+            widget = table.rows[error.row][fields.index(error.field)]
+        elif error.field in ("number", "account", "label", "action"):
             account = error.field in ("number", "account")
             self.tabs.set_current_page(0 if account else 1)
             table = self.accounts if account else self.actions
@@ -305,6 +333,8 @@ class SettingsPage(Gtk.Box):
     def form_values(self):
         return {
             "accounts": self.accounts.values(),
+            "broker_accounts": self.broker_accounts.values(),
+            "etfs": self.etfs.values(),
             "actions": self.actions.values(),
             "cash_suffix": self.cash_suffix.get_text(),
             "reinvest": self.reinvest.get_text(),

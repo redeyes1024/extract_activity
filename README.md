@@ -1,7 +1,8 @@
 # RBC investment statements to GnuCash
 
-This desktop app turns RBC mutual fund and savings deposit statements into a
-GnuCash CSV. It processes PDFs locally and saves files only when you ask.
+This desktop app converts RBC mutual fund and savings deposit PDF statements
+or RBC Direct Investing activity CSVs into a GnuCash CSV. It processes files
+locally and saves results only when you ask.
 
 ## Use the desktop app
 
@@ -12,11 +13,12 @@ the executable. The launcher is installed for your user account only.
 
 On first use, open **Settings** in the upper right to add your accounts.
 
-1. The list starts empty. Click **Add PDFs** or drop PDFs onto the table.
+1. The list starts empty. Click **Add PDFs** or **Add CSVs**, or drop files
+   onto the table. Process one file type at a time.
    Add more files at any time before processing. Click **File name** or **Size**
    to sort, then click again to reverse the order. Select rows and click
-   **Remove** or press Delete to remove them from the list. The PDFs stay on disk.
-2. Click **Process**. Review the **Transactions** and **Reconciliation** tabs.
+   **Remove** or press Delete to remove them from the list. The files stay on disk.
+2. Click **Process**. Review **Transactions** and the checks for your file type.
    Files that fail validation appear above the tables with their error messages.
 3. Click **Download CSV** and choose where to save the GnuCash import. If any
    files failed, you can confirm a partial export of the successful files.
@@ -28,17 +30,58 @@ The app never scans a folder automatically. PDFs and exports from the old folder
 layout are preserved locally in `archive/`. Select only periods you still need
 to import.
 
+## RBC Direct Investing
+
+Use the original English **Activity Export** from RBC, including the header
+and activity count. Choose a date range that excludes earlier imports.
+The app does not read your book or remember previous exports.
+
+1. In **Settings → Direct Investing**, enter the RBC number, the existing
+   parent of the CAD cash account, and the income account for ETF distributions.
+   The cash subaccount name comes from **Transfers**.
+2. In **CAD ETFs**, map each supported symbol to a path relative to the parent,
+   such as `ETFs:XDV`. In GnuCash create each security once, then create a
+   **Stock** account for it under each portfolio that holds it. Use the same
+   security for XDV in two portfolios and separate cash and unit balances.
+3. Select **Add CSVs → Process**. **Portfolio changes** shows net movement in
+   the files, including contributions. These figures equal closing balances
+   only when the opening balances were zero and the history is complete.
+   Check **Excluded** against chequing by amount and activity or settlement date.
+   The app always omits recognized cash contributions. Record any missing
+   transfer once in GnuCash. The command line lists these exclusions as well.
+4. Save a **separate GnuCash import preset** for this format. Use comma,
+   UTF-8, year-month-day, skip one header line and leave multi-split off.
+   Map the first seven columns to **Date**, **Description**, **Account**,
+   **Transfer Account**, **Amount**, **Value** and **Action**, respectively.
+   Leave **Price**, **Symbol** and **Settlement Date** unmapped. Amount holds
+   units for purchases and CAD for cash receipts. Value is the CAD total.
+   The PDF format has different columns.
+
+Purchases use the trade date and draw from cash. Distributions use RBC's
+actual cash value because the per-unit rate is rounded. A negative
+`Dividends` row marked `REI` buys units with cash from that day's distribution.
+The remaining cash stays in the portfolio. The CSV does not identify every
+component of a distribution. Review later return-of-capital adjustments separately.
+
+The importer checks the account on each row, row count, quantities, costs
+and reinvestments. It excludes a whole file on unsupported activity, unknown
+symbols, currencies other than CAD or unexplained differences such as fees.
+Sales, bonds and currency conversions need separate review. Identical rows
+in overlapping files are counted once per occurrence within the selected batch.
+
 ## Settings
 
 | Tab | What you can change |
 | --- | --- |
-| **Accounts** | Add, edit or remove an RBC account number and its full GnuCash parent path, such as `Assets:Investments:TFSA`. Use **Show account numbers** to reveal the digits. |
+| **PDF accounts** | Add, edit or remove an RBC account number and its full GnuCash parent path, such as `Assets:Investments:TFSA`. Use **Show account numbers** to reveal the digits. |
+| **Direct Investing** | Map each brokerage number to its portfolio and ETF income accounts. |
+| **CAD ETFs** | Set the relative GnuCash path for each Canadian-dollar ETF symbol. |
 | **Transaction actions** | Add or edit an RBC activity label and choose **Buy**, **Reinvest** or **Withdraw**. Equivalent labels such as `IncomeReinvested` and `Income Reinvested` share a dropdown. |
 | **Transfers** | Set the cash subaccount name and separate income accounts for fund distributions and savings interest. |
 | **RESP grants** | Set the default income account and separate accounts for `Grant - 01`, `Grant - 02`, `PGQC - 01` and `PGQC - 02`. A blank field uses the default. Clear the checkbox if you already record the grant deposits in GnuCash. |
 
 **Save changes** validates the entries and writes the private `config.ini`
-shown at the bottom of the page. Your PDF list stays in place. Click **Process**
+shown at the bottom of the page. Your file list stays in place. Click **Process**
 to refresh the preview with the new settings. **Cancel** returns to the previous
 screen without changing the file. If another editor changed the file while
 Settings was open, cancel and reopen Settings to load the latest values.
@@ -106,9 +149,10 @@ if any file fails. You can still save the report to review errors.
 ```bash
 ./dist/rbc_parser --check statement.pdf
 ./dist/rbc_parser --output transactions.csv --report balances.csv first.pdf second.pdf
+./dist/rbc_parser --output trades.csv --report review.csv activity.csv
 ```
 
-## Read the reconciliation report
+## Read the PDF reconciliation report
 
 Each row checks one fund or savings deposit in one PDF, including accounts
 with no activity. For funds, the script adds the units traded to the opening
@@ -145,7 +189,7 @@ units and resulting balance. Equal deposits with different resulting balances
 are kept. `Duplicates skipped` counts each grant and its funding row as one
 event. The script has no history of earlier GnuCash imports.
 
-## Check the CSV before importing
+## Check the CSV from PDF statements before importing
 
 - `Account` and `Trancfer Account` (as spelled in the CSV) are the two sides
   of each transaction. Purchases draw from `:Cash` and withdrawals return money there.
