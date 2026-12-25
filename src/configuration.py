@@ -14,6 +14,13 @@ DEFAULT_INTEREST = "Income:Interest Income:Savings Interest"
 GRANTS = "governement_grants"  # Historical spelling used in existing INI files.
 GRANT_LABELS = ("Grant - 01", "Grant - 02", "PGQC - 01", "PGQC - 02")
 DIRECT_SECTIONS = ("direct_investing", "direct_income", "direct_etfs")
+SUN_FIELDS = {
+    "fund_name": "Sun Life fund name",
+    "cash_account": "RRSP cash account",
+    "member_income_account": "Member income account",
+    "employer_income_account": "Employer income account",
+    "investment_account": "Mutual fund account",
+}
 
 
 def normalized(text):
@@ -74,6 +81,25 @@ def check_path(value, field, title, row=None):
         raise InvalidSetting(field, f"Enter a valid {title} without empty account names.", row)
 
 
+def sun_values(config):
+    return {key: config.get("sun_life", key, fallback="").strip() for key in SUN_FIELDS}
+
+
+def check_sun(values, *, require_accounts=True):
+    used = set()
+    for key, title in SUN_FIELDS.items():
+        value = values[key]
+        if key != "fund_name" and not value and not require_accounts:
+            continue
+        if not value or "\n" in value or "\r" in value:
+            raise InvalidSetting(key, f"Enter the {title} in Settings → Sun Life.")
+        if key != "fund_name":
+            check_path(value, key, title)
+            if value in used:
+                raise InvalidSetting(key, "Use separate Sun Life cash, income and fund accounts.")
+            used.add(value)
+
+
 def direct_rows(config):
     parents, income, etfs = (dict(config[s]) if s in config else {} for s in DIRECT_SECTIONS)
     return ([(key, parents.get(key, ""), income.get(key, ""))
@@ -121,6 +147,8 @@ def write_settings(file, config, original):
         GRANTS: {key: config[GRANTS][key] for key in ("RESP", "fund_grants", *GRANT_LABELS)
                  if key in config[GRANTS]},
     }
+    if "sun_life" in config:
+        pending["sun_life"] = sun_values(config)
     section = None
     blank_lines = 0
 
@@ -178,6 +206,7 @@ class Settings:
                 config.add_section(section)
         self.accounts = list(config["accounts"].items())
         self.broker_accounts, self.etfs = direct_rows(config)
+        self.sun_life = sun_values(config)
         self.cash_suffix = config.get("transfer_accounts", "cash_suffix", fallback="Cash")
         self.reinvest = config.get("transfer_accounts", "reinvest", fallback="Income:Dividends")
         self.interest = config.get("transfer_accounts", "interest", fallback=DEFAULT_INTEREST)
@@ -235,7 +264,10 @@ class Settings:
                 raise InvalidSetting("number", "This RBC account number is already listed.", index)
             check_path(account, "account", "GnuCash parent account", index)
             numbers[number] = account
-        if not numbers and not self.broker_accounts:
+        sun = {key: value.strip() for key, value in self.sun_life.items()}
+        if any(sun.values()):
+            check_sun(sun, require_accounts=False)
+        elif not numbers and not self.broker_accounts:
             raise InvalidSetting("number", "Add at least one RBC account.")
 
         actions = {}
@@ -282,6 +314,10 @@ class Settings:
                 raise InvalidSetting("grant_account", "The grant income account cannot be the receiving cash account.")
 
         config = deepcopy(self.config)
+        if any(sun.values()) or "sun_life" in config:
+            if "sun_life" not in config:
+                config.add_section("sun_life")
+            config["sun_life"].update(sun)
         mappings = direct_mappings(self.broker_accounts, self.etfs, cash)
         for section, values in zip(DIRECT_SECTIONS, mappings):
             if values or section in config:

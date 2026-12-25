@@ -1,8 +1,8 @@
-# RBC investment statements to GnuCash
+# Statement Extractor for GnuCash
 
-This desktop app converts RBC mutual fund and savings deposit PDF statements
-or RBC Direct Investing activity CSVs into a GnuCash CSV. It processes files
-locally and saves results only when you ask.
+This desktop app converts RBC statements, Direct Investing activity and Sun Life
+website purchases into GnuCash CSVs. It also reconciles Sun Life statements
+and exports fund prices. Files stay local and results are saved on request.
 
 ## Use the desktop app
 
@@ -13,14 +13,19 @@ the executable. The launcher is installed for your user account only.
 
 On first use, open **Settings** in the upper right to add your accounts.
 
-1. The list starts empty. Click **Add PDFs** or **Add CSVs**, or drop files
-   onto the table. Process one file type at a time.
+1. The list starts empty. Choose **RBC** or **Sun Life** under **Source**.
+   For RBC, use **Add PDFs** for investment statements or **Add CSVs** for
+   Direct Investing. For Sun Life, choose **Website activity** (default)
+   for CSV imports or **Statement reconciliation** for plan PDFs and
+   optional website CSVs. You can also drop files onto the table.
+   Remove all files to switch sources.
    Add more files at any time before processing. Click **File name** or **Size**
    to sort, then click again to reverse the order. Select rows and click
    **Remove** or press Delete to remove them from the list. The files stay on disk.
 2. Click **Process**. Review **Transactions** and the checks for your file type.
    Files that fail validation appear above the tables with their error messages.
-3. Click **Download CSV** and choose where to save the GnuCash import. If any
+3. Click **Download CSV** for transactions or **Save prices** in Sun Life
+   statement review. Choose where to save the GnuCash import. If any
    files failed, you can confirm a partial export of the successful files.
    The button is disabled when there are no valid transactions.
 4. **Save report** saves the reconciliation checks separately. **Back** keeps
@@ -30,12 +35,12 @@ The app never scans a folder automatically. PDFs and exports from the old folder
 layout are preserved locally in `archive/`. Select only periods you still need
 to import.
 
-## One GnuCash preset for both sources
+## One GnuCash preset for all sources
 
-PDF statements and Direct Investing activity now produce **the same 12
-transaction columns in the same order**. Use one preset for both. Keep
-processing the two input formats separately so each has the right checks.
-An account-tree CSV or reconciliation report is a different file.
+All transaction exports use **the same 12 columns in the same order**.
+Use one preset and process each input type separately for the appropriate checks.
+Account trees, historical price CSVs and reconciliation reports have their
+own formats. Never import them with the transaction preset.
 
 ### Update NActivityParser once
 
@@ -53,9 +58,9 @@ An account-tree CSV or reconciliation report is a different file.
 
 | Column | GnuCash picker | What it preserves |
 | --- | --- | --- |
-| 1 | Date | PDF activity date or brokerage trade/activity date |
+| 1 | Date | Statement activity date, trade date or Sun Life posting date |
 | 2 | Description | The same description the app generated previously, including the PDF filename where applicable |
-| 3 | Action | Buy, Reinvest, Withdraw, Distribution or the configured PDF action |
+| 3 | Action | Deposit, Buy, Reinvest, Withdraw, Distribution or the configured PDF action |
 | 4 | Value | Signed CAD value for the first account |
 | 5 | Price | Reported trade price per unit, blank for cash entries |
 | 6 | Amount | Signed units for a security or signed CAD for a cash, savings or grant deposit entry |
@@ -122,7 +127,7 @@ The app does not read your book or remember previous exports.
    Check **Excluded** against chequing by amount and activity or settlement date.
    The app always omits recognized cash contributions. Record any missing
    transfer once in GnuCash. The command line lists these exclusions as well.
-4. Use the [shared GnuCash preset](#one-gnucash-preset-for-both-sources).
+4. Use the [shared GnuCash preset](#one-gnucash-preset-for-all-sources).
    The preview still shows **Symbol** and **Settlement Date** separately.
    Notes retain RBC's receipt or trade details, including record and payment
    dates when present. The app masks the account number in broker filenames.
@@ -139,6 +144,88 @@ symbols, currencies other than CAD or unexplained differences such as fees.
 Sales, bonds and currency conversions need separate review. Identical rows
 in overlapping files are counted once per occurrence within the selected batch.
 
+## Sun Life group RRSP
+
+Choose **Sun Life** under **Source**. The task beside it defaults to
+**Website activity**. Choose **Statement reconciliation** to review
+holdings, compare purchases or export closing prices.
+
+### Website activity
+
+1. In **Settings → Sun Life**, enter the exact plan fund name, member and
+   employer income accounts, CAD cash account and mutual fund account.
+   Set the fund's **Fraction traded** and the account's **Smallest fraction**
+   to 1/100000 or finer in GnuCash. Use the group plan's own units and prices.
+2. Save the copied website activity as UTF-8 text with a `.csv` extension.
+   Preserve the header, tabs, dates, plan names and line breaks. The cleaned
+   format `Date,Plan,Activity/Description,Units,desc,Price,Amount` also works.
+   Under **Website activity**, click **Add CSVs**. Only member and employer
+   RRSP contributions into the configured CAD fund are supported.
+3. Enter **Purchases from** as `YYYY-MM-DD` to include that date and later
+   activity. Blank includes all dates. The app still validates each whole
+   file. An unsupported or inconsistent row blocks that file.
+4. Click **Process**. **Activity** shows one entry per contribution. Each
+   **Deposit + Buy** creates a deposit from the contributor's income account
+   to RRSP cash and a purchase from that cash for the same CAD amount on
+   Sun Life's posting date. The summary counts each contribution once.
+   Distinct purchases on the same day remain separate.
+5. **Held** dates stay out of both exports. Check for missing contributors,
+   conflicting prices or copies that disagree. If every single-contributor
+   date in the selection is genuine, enable **Include verified single
+   contributors** and process again. This leaves conflicts on hold.
+   The command-line equivalent is `--include-unpaired`.
+6. **Download CSV** exports both transactions together for **NActivityParser**.
+   Exclude any contributions already entered in GnuCash, including those
+   already credited to RRSP cash. **Save purchase prices** writes a separate
+   price CSV with one reported price per included date. Use the price
+   importer for the plan security in CAD.
+
+Archive original copies before they roll off the website. Overlap checks
+apply only to the current batch. Check dates and holdings against your plan
+before advancing the start date. A missing day or an omitted third purchase
+on a paired day can pass the contributor check.
+
+### Statement reconciliation
+
+1. Set the exact fund name under **Settings → Sun Life**. Select
+   **Sun Life → Statement reconciliation** and add plan PDFs. Include the
+   previous December statement to establish opening units when the year
+   starts above zero. A single statement is enough for its closing price.
+2. Optionally add original or cleaned website activity CSVs for the periods
+   to compare. The app creates no transactions in this task.
+3. Click **Process**. **Statements** shows the units, price, CAD value,
+   year-to-date contributions and investment gain or loss. Voluntary
+   contributions are included in the member total.
+4. Under **Purchases**, check the change in units and member and employer
+   costs since the prior selected statement in the year. Differences are
+   selected records minus the plan. The app never adds overlapping
+   year-to-date amounts. **Cash only** means there is no opening unit
+   balance. Empty comparison fields indicate missing evidence.
+5. Check **Review** and **Save report** for exceptions, overlapping files,
+   out-of-range dates and missing coverage. A price-times-units mismatch
+   appears in the comparison using the reported figures. The normal
+   transaction export still rejects that activity file. The app never
+   substitutes an estimated price. Matching totals cannot establish
+   individual trade dates or verify past imports.
+
+The supported English RRSP layout has a January 1 opening value, contribution
+breakdown, investment gains or losses and a dated single-fund holding. The
+app checks the opening-to-closing calculation, contribution components,
+holding and total values, quoted precision, plan identity and conflicting
+dates. File errors block price export. Purchase differences can
+be investigated separately from validated closing quotes.
+
+### Import statement prices
+
+Click **Save prices** to get one **Date,Amount** row per distinct closing
+date, where Amount is CAD per fund unit. In GnuCash use **File → Import →
+Import Prices from a CSV file**. Set the plan security under **Commodity
+From** and CAD under **Currency To**. Choose UTF-8, comma, y-m-d, decimal
+point and one header row. Map the two fields to **Date** and **Amount**.
+Check the selected security and any same-day conflicts before overwriting
+quotes. Verify the dates in **Tools → Price Database**. Keep statement
+prices separate from purchase prices and transaction imports.
+
 ## Settings
 
 | Tab | What you can change |
@@ -146,6 +233,7 @@ in overlapping files are counted once per occurrence within the selected batch.
 | **PDF accounts** | Add, edit or remove an RBC account number and its full GnuCash parent path, such as `Assets:Investments:TFSA`. Use **Show account numbers** to reveal the digits. |
 | **Direct Investing** | Map each brokerage number to its portfolio and ETF income accounts. |
 | **CAD ETFs** | Set the relative GnuCash path for each Canadian-dollar ETF symbol. |
+| **Sun Life** | Statement reconciliation needs the exact plan fund name. Website imports also need the cash, member income, employer income and mutual fund account paths. Leave all five blank to disable this source. |
 | **Transaction actions** | Add or edit an RBC activity label and choose **Buy**, **Reinvest** or **Withdraw**. Equivalent labels such as `IncomeReinvested` and `Income Reinvested` share a dropdown. |
 | **Transfers** | Set the cash subaccount name and separate income accounts for fund distributions and savings interest. |
 | **RESP grants** | Set the default income account and separate accounts for `Grant - 01`, `Grant - 02`, `PGQC - 01` and `PGQC - 02`. A blank field uses the default. Clear the checkbox if you already record the grant deposits in GnuCash. |
@@ -220,9 +308,12 @@ if any file fails. You can still save the report to review errors.
 ./dist/rbc_parser --check statement.pdf
 ./dist/rbc_parser --output transactions.csv --report balances.csv first.pdf second.pdf
 ./dist/rbc_parser --output trades.csv --report review.csv activity.csv
+./dist/rbc_parser --sun-website --from-date 2026-01-01 -o rrsp.csv --report review.csv website.csv
+./dist/rbc_parser --sun-website --from-date 2026-01-01 --prices purchase-prices.csv website.csv
+./dist/rbc_parser --sun-statements --report checks.csv --prices prices.csv prior-dec.pdf march.pdf activity.csv
 ```
 
-## Read the PDF reconciliation report
+## Read the RBC PDF reconciliation report
 
 Each row checks one fund or savings deposit in one PDF, including accounts
 with no activity. For funds, the script adds the units traded to the opening
@@ -259,7 +350,7 @@ units and resulting balance. Equal deposits with different resulting balances
 are kept. `Duplicates skipped` counts each grant and its funding row as one
 event. The script has no history of earlier GnuCash imports.
 
-## Check the CSV from PDF statements before importing
+## Check the CSV from RBC PDF statements before importing
 
 - `Account` and `Transfer Account` are the two sides
   of each transaction. Purchases draw from `:Cash` and withdrawals return money there.

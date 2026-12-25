@@ -153,13 +153,45 @@ below are relative to `Assets:Investments` and `Income:Investments` respectively
   formats, fees, bonds, foreign currency and unknown symbols for review.
   Do not guess accounting entries or treat all sale proceeds as income.
 
+### Sun Life group RRSP
+
+- The desktop source picker has two choices, **RBC** and **Sun Life**.
+  RBC selects the statement or Direct Investing parser by input type.
+  Sun Life defaults to **Website activity**. **Statement reconciliation**
+  accepts plan PDFs and optional website CSVs. Keep pay slips and separate
+  deposits-only or purchases-only exports outside the app.
+- Resolve the fund name and all account paths from the private `[sun_life]`
+  section. Use plan prices and five-decimal units. Never substitute a
+  public ticker's prices or estimate units from contribution amounts.
+- The household records net salary in chequing. Each website contribution
+  funds RRSP cash from its own member or employer salary income account
+  and buys fund units from that cash for the same CAD value. Use the
+  posting date for both transactions. Keep both rows together when
+  filtering, holding or deduplicating. Count the CAD amount once.
+  Skip contributions already funded in GnuCash.
+- Accept the original multiline website copy and the cleaned CSV. Check
+  rolling dates, units, prices and overlaps. Keep multiple legitimate
+  same-day contributions. Hold single-contributor dates until verified
+  and never combine conflicting versions. The website cannot establish
+  the exact pay date or identify the voluntary portion of member pay.
+- Statement reconciliation creates no transactions. Use year-to-date
+  totals once, difference successive statements within the year and
+  check units against a verified opening. Voluntary contributions are
+  included in the plan's member figure. Compare website purchases by
+  contributor, never turning investment gains or closing prices into
+  purchases. Preserve closing prices for the single-security GnuCash
+  price importer (Date, Amount). A discrepancy retained for review
+  must still block the transaction file.
+
 ## Development and verification
 
 - `src/extract_rbc_activity.py` handles PDF extraction, batch processing and
-  the CLI. `src/direct_investing.py` handles brokerage CSVs. Keep the two
-  sources in separate batches. The GTK interface is in `src/desktop.py`.
+  the CLI. `src/direct_investing.py` handles brokerage CSVs. `src/sun_life.py`
+  handles Sun Life transactions. Keep each transaction source and input type
+  in a separate batch. `src/sun_statements.py` handles statement comparisons.
+  The GTK interface is in `src/desktop.py`.
   Settings live in `src/configuration.py` and `src/settings_page.py`.
-- Keep one 12-column GnuCash transaction format for both sources. Preserve
+- Keep one 12-column GnuCash transaction format for all sources. Preserve
   the first eight positions of the user's `NActivityParser` preset and the
   exact generated descriptions. Export `Transfer Account` at position 8
   even though the original PDF preview uses `Trancfer Account` internally.

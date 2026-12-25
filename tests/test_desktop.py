@@ -11,6 +11,8 @@ from src import desktop as ui
 from src import extract_rbc_activity as app
 from tests.test_direct_investing import activity, BUY, CON, DIST, REI, MAPPINGS
 from tests.test_extract_rbc_activity import FUND, mutual, parse
+from tests.test_sun_life import SETTINGS, WEB
+from tests.test_sun_statements import statement
 
 
 class IconTests(unittest.TestCase):
@@ -192,6 +194,128 @@ class DesktopTests(unittest.TestCase):
         self.panel.view.get_selection().select_all()
         self.panel.remove_selected()
         self.assertTrue(self.panel.add_button.get_sensitive())
+
+    def test_statement_review_combines_sources_and_saves_only_prices(self):
+        panel = self.panel
+        panel.source.set_active_id("sun")
+        panel.sun_task.set_active_id("statements")
+        source = self.root / "web.csv"
+        source.write_text(WEB)
+        panel.add_files([source])
+        self.assertTrue(panel.add_button.get_sensitive())
+        self.assertFalse(panel.range_box.get_visible())
+        self.assertFalse(panel.process_button.get_sensitive())
+        self.assertIn("Add a plan PDF", panel.summary.get_text())
+        inputs = {self.small: statement()}
+        with patch.multiple(app, SUN_SETTINGS=SETTINGS, CONFIG_ERROR=""), \
+             patch.object(app.sun_statements, "read_pdf", side_effect=lambda path, fund: inputs[path]):
+            self.process(self.small)
+        self.assertEqual(panel.batch.sun_life, "statements")
+        self.assertFalse(panel.batch.rows)
+        self.assertFalse(panel.sun_task.get_sensitive())
+        self.assertEqual(panel.batch.checks[0]["Activity"], "Match")
+        self.assertEqual(panel.download.get_accessible().get_name(), "Save prices")
+        export = self.root / "prices.csv"
+        with patch.object(ui.Gtk, "FileChooserDialog") as chooser:
+            chooser.return_value.run.return_value = ui.Gtk.ResponseType.OK
+            chooser.return_value.get_filename.return_value = str(export)
+            panel.download.clicked()
+            chooser.return_value.set_current_name.assert_called_once_with("sun_life_prices.csv")
+        self.assertEqual(export.read_text(), "Date,Amount\n2026-03-31,24.0000\n")
+        panel.go_back()
+        self.assertFalse(panel.source.get_sensitive())
+        source.write_text("broken")
+        with patch.multiple(app, SUN_SETTINGS=SETTINGS, CONFIG_ERROR=""), \
+             patch.object(app.sun_statements, "read_pdf", side_effect=lambda path, fund: inputs[path]):
+            self.process()
+        self.assertFalse(panel.download.get_sensitive())
+        self.assertIn(source, panel.batch.errors)
+
+    def test_two_sources_and_switching_sun_life_tasks(self):
+        panel = self.panel
+        self.assertEqual([row[0] for row in panel.source.get_model()], ["RBC", "Sun Life"])
+        self.assertEqual(panel.mode, "rbc")
+        self.assertFalse(panel.sun_task.get_visible())
+        panel.source.set_active_id("sun")
+        self.assertTrue(panel.sun_task.get_visible())
+        self.assertEqual([row[0] for row in panel.sun_task.get_model()],
+                         ["Website activity", "Statement reconciliation"])
+        self.assertEqual(panel.mode, "website")
+        self.assertFalse(panel.add_button.get_visible())
+        activity_file = self.root / "activity.csv"
+        activity_file.write_text(WEB)
+        panel.add_files([activity_file])
+        self.assertFalse(panel.source.get_sensitive())
+        self.assertTrue(panel.range_box.get_visible())
+        panel.from_date.set_text("2026-01-01")
+        panel.include_unpaired.set_active(True)
+        panel.sun_task.set_active_id("statements")
+        self.assertTrue(panel.add_button.get_visible())
+        self.assertFalse(panel.range_box.get_visible())
+        self.assertFalse(panel.process_button.get_sensitive())
+        panel.sun_task.set_active_id("website")
+        self.assertTrue(panel.process_button.get_sensitive())
+        self.assertFalse(panel.include_unpaired.get_active())
+        self.assertEqual(panel.from_date.get_text(), "2026-01-01")
+        panel.view.get_selection().select_all()
+        panel.remove_selected()
+        self.assertTrue(panel.source.get_sensitive())
+        self.assertEqual(panel.from_date.get_text(), "")
+        panel.sun_task.set_active_id("statements")
+        panel.source.set_active_id("rbc")
+        self.assertFalse(panel.sun_task.get_visible())
+        self.assertTrue(panel.add_button.get_visible())
+        panel.source.set_active_id("sun")
+        self.assertEqual(panel.mode, "website")
+
+    def test_website_preview_keeps_deposit_and_buy_together_and_offers_prices(self):
+        panel = self.panel
+        panel.source.set_active_id("sun")
+        self.assertFalse(panel.add_button.get_sensitive())
+        with patch.object(panel, "message") as message:
+            panel.add_files([self.small])
+            message.assert_called_once()
+            self.assertFalse(len(panel.files))
+        source = self.root / "activity.csv"
+        source.write_text(WEB)
+        panel.add_files([source])
+        self.assertTrue(panel.include_unpaired.get_visible())
+        panel.include_unpaired.set_active(True)
+        panel.from_date.set_text("2025-01-01")
+        self.assertFalse(panel.include_unpaired.get_active())
+        with patch.multiple(app, SUN_SETTINGS=SETTINGS, CONFIG_ERROR=""):
+            self.process()
+        self.assertEqual(panel.batch.sun_life, "website")
+        self.assertEqual(len(panel.batch.rows), 4)
+        self.assertTrue(panel.save_prices.get_sensitive())
+        with patch.object(panel, "message", return_value=False) as warning, \
+             patch.object(ui.Gtk, "FileChooserDialog") as chooser:
+            panel.download.clicked()
+            warning.assert_called_once()
+            chooser.assert_not_called()
+            prices = self.root / "prices.csv"
+            chooser.return_value.run.return_value = ui.Gtk.ResponseType.OK
+            chooser.return_value.get_filename.return_value = str(prices)
+            panel.save_prices.clicked()
+            self.assertEqual(prices.read_text(), "Date,Amount\n2026-03-12,25.0000\n")
+            warning.assert_called_once()
+            warning.return_value = True
+            export = self.root / "out.csv"
+            chooser.return_value.get_filename.return_value = str(export)
+            panel.download.clicked()
+            with export.open() as stream:
+                self.assertEqual([r["Action"] for r in csv.DictReader(stream)], ["Deposit", "Buy"] * 2)
+
+    def test_sun_life_settings_keep_the_website_accounts(self):
+        editor = self.open_settings()
+        for key, field in editor.sun_life.items():
+            field.set_text(SETTINGS[key])
+        editor.sun_life["cash_account"].set_text(SETTINGS["member_income_account"])
+        editor.save_button.clicked()
+        self.assertEqual(editor.tabs.get_current_page(), 6)
+        editor.sun_life["cash_account"].set_text(SETTINGS["cash_account"])
+        editor.save_button.clicked()
+        self.assertEqual(dict(self.saved_config["sun_life"]), SETTINGS)
 
     def test_direct_investing_settings(self):
         editor = self.open_settings()

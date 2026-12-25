@@ -1,4 +1,4 @@
-"""Convert RBC investment activity to a reconciled GnuCash CSV."""
+"""Convert RBC or Sun Life investment activity to a GnuCash CSV."""
 
 import argparse
 import csv
@@ -7,7 +7,7 @@ import sys
 from collections import Counter
 from configparser import Error as ConfigError
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import date, datetime
 from decimal import Decimal, ROUND_HALF_UP
 from pathlib import Path
 from tempfile import NamedTemporaryFile
@@ -16,11 +16,15 @@ import pdfplumber
 
 if __package__:
     from . import direct_investing as direct
-    from .configuration import direct_mappings, direct_rows
+    from . import sun_life as sun
+    from . import sun_statements
+    from .configuration import direct_mappings, direct_rows, sun_values
     from .configuration import DEFAULT_INTEREST, GRANTS, Settings, grant_accounts, load_config, normalized
 else:
     import direct_investing as direct
-    from configuration import direct_mappings, direct_rows
+    import sun_life as sun
+    import sun_statements
+    from configuration import direct_mappings, direct_rows, sun_values
     from configuration import DEFAULT_INTEREST, GRANTS, Settings, grant_accounts, load_config, normalized
 
 
@@ -41,7 +45,7 @@ PROJECT_ROOT, CONFIG_PATH = project_paths()
 
 
 def apply_config(config):
-    global DIRECT_ROWS
+    global DIRECT_ROWS, SUN_SETTINGS
     global ACCOUNT_MAP, ACTION_MAP, REINVEST_TRANSFER_ACCOUNT, CASH_SUFFIX, RESP_GRANT
     global FUND_GRANTS, GRANT_ACCOUNTS, CONFIG_ERROR, INTEREST_TRANSFER_ACCOUNT
     # Resolve the whole configuration before replacing the active mappings.
@@ -54,6 +58,7 @@ def apply_config(config):
         config.get("transfer_accounts", "interest", fallback=DEFAULT_INTEREST),
     )
     DIRECT_ROWS = direct_rows(config)
+    SUN_SETTINGS = sun_values(config)
     CONFIG_ERROR = ""
 
 
@@ -470,7 +475,7 @@ def reconcile(position, seen):
 
 
 def import_row(record):
-    """Project either preview onto the same one-line GnuCash transaction format."""
+    """Project each preview onto the same one-line GnuCash transaction format."""
     # PDF previews keep the original key and leave units blank on cash-only
     # entries. In GnuCash the Amount of a CAD account is its signed CAD value.
     transfer = record.get("Transfer Account") or record["Trancfer Account"]
@@ -515,6 +520,29 @@ class Batch:
     capital_returns: list[dict] = field(default_factory=list)
     brokerage: bool = False
     excluded: list[dict] = field(default_factory=list)
+    sun_life: str = ""
+    prices: list[dict] = field(default_factory=list)
+
+    def sun_summary(self):
+        totals = Counter()
+        for row in self.rows:
+            if row["Action"] == "Deposit":
+                continue
+            totals[row["Role"]] += row["Value"]
+        periods = f"{self.rows[0]['Date']} to {self.rows[-1]['Date']} · " if self.rows else ""
+        single = sorted({check["Date"] for check in self.checks if check["Status"] == "Check date"})
+        warning = ""
+        if single:
+            dates = ", ".join(single[:3]) + ("…" if len(single) > 3 else "")
+            warning = f"\nOnly one contributor on {dates}. Verify the activity before importing."
+        held = sorted({check["Date"] for check in self.checks if check["Status"] == "Held"})
+        if held:
+            dates = ", ".join(held[:3]) + ("…" if len(held) > 3 else "")
+            warning += f"\nHeld out of export: {dates}. See Activity for details."
+        units = sum(r["Amount"] for r in self.rows if r["Action"] == "Buy")
+        periods += f"{units:,.5f} units · "
+        return (f"{periods}Member ${totals['Member']:,.2f} · Employer ${totals['Employer']:,.2f}"
+                f" · Total ${sum(totals.values()):,.2f}{warning}")
 
     @property
     def contributions(self):
@@ -526,27 +554,69 @@ class Batch:
             return len(self.excluded) - len(self.contributions)
         return sum(check.get("Duplicates skipped", 0) for check in self.checks)
 
-    def save(self, path, *, report=False, allow_partial=False):
+    def save(self, path, *, report=False, prices=False, allow_partial=False):
         path = Path(path)
         if path.suffix.lower() != ".csv" or any(path.resolve() == f.resolve() for f in self.files):
             raise ValueError("Choose a CSV file separate from your input files.")
-        if not report:
+        if self.sun_life == "statements":
+            if report == prices:
+                raise ValueError("Choose a statement report or a price CSV. Statements never export trades.")
+            if report:
+                write_csv(path, sun_statements.REPORT_COLUMNS, self.checks)
+            elif self.errors or not self.prices:
+                raise ValueError("Resolve statement errors before saving prices.")
+            else:
+                write_csv(path, sun_statements.PRICE_COLUMNS, self.prices)
+        elif prices:
+            if self.sun_life != "website" or report or self.errors or not self.prices:
+                raise ValueError("Select valid Sun Life website activity or statements to save prices.")
+            write_csv(path, sun_statements.PRICE_COLUMNS, self.prices)
+        elif not report:
             if self.errors and not allow_partial:
                 raise ValueError("Some statements failed validation. Review the errors first.")
             if not self.rows:
                 raise ValueError("No transactions to export.")
             write_csv(path, COLUMNS, map(import_row, self.rows))
+        elif self.sun_life:
+            write_csv(path, sun.REPORT_COLUMNS, self.checks)
         elif self.brokerage:
             write_csv(path, direct.REPORT_COLUMNS, self.checks + self.excluded)
         else:
             write_csv(path, REPORT_COLUMNS, self.checks)
 
 
-def process_files(paths, progress=None):
+def process_files(paths, progress=None, *, website=False, statements=False, from_date=None,
+                  include_unpaired=False):
     """Use the appropriate source-specific validation and report for each batch."""
     files = sorted({Path(path).absolute() for path in paths},
                    key=lambda path: (path.name, str(path)))
     batch = Batch(files)
+    if website and statements:
+        raise ValueError("Choose either Sun Life website activity or statement reconciliation.")
+    if (from_date or include_unpaired) and not website:
+        raise ValueError("The date filter and single-contributor option apply only to Sun Life website activity.")
+    if statements:
+        if CONFIG_ERROR:
+            raise ValueError(CONFIG_ERROR)
+        batch.sun_life = "statements"
+        sun_statements.populate(batch, SUN_SETTINGS["fund_name"], progress)
+        return batch
+    if website:
+        batch.sun_life = "website"
+        try:
+            if any(path.suffix.lower() != ".csv" for path in files):
+                raise ValueError("Select only Sun Life website activity CSVs.")
+            if CONFIG_ERROR:
+                raise ValueError(CONFIG_ERROR)
+            if from_date and date.fromisoformat(from_date).isoformat() != from_date:
+                raise ValueError("Use YYYY-MM-DD for the first Sun Life purchase date.")
+        except ValueError as error:
+            batch.errors = {path: str(error) for path in files}
+            batch.checks = [{"Source": path.name, "Status": "ERROR", "Details": str(error)}
+                            for path in files]
+            return batch
+        sun.populate(batch, SUN_SETTINGS, progress, from_date, include_unpaired=include_unpaired)
+        return batch
     if any(path.suffix.lower() == ".csv" for path in files):
         batch.brokerage = True
         try:
@@ -579,11 +649,11 @@ def process_files(paths, progress=None):
                 new_rows, check = reconcile(position, candidate_seen)
                 rows.extend(new_rows)
                 checks.append(check)
-                for date, amount in position.capital_returns:
-                    key = ("return-of-capital", position.account_number, position.code, date, amount)
+                for return_date, amount in position.capital_returns:
+                    key = ("return-of-capital", position.account_number, position.code, return_date, amount)
                     if key not in candidate_seen:
                         candidate_seen[key] = path.name
-                        capital.append({"Date": date, "Account": position.account, "Value": amount,
+                        capital.append({"Date": return_date, "Account": position.account, "Value": amount,
                                         "Source PDF": path.name})
         except Exception as exc:
             message = str(exc).strip() or type(exc).__name__
@@ -605,16 +675,27 @@ def process_files(paths, progress=None):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("files", type=Path, nargs="*", help="PDF statements or Direct Investing CSVs, or omit for the desktop app")
+    parser.add_argument("files", type=Path, nargs="*", help="PDFs or CSVs, or omit for the desktop app")
+    source = parser.add_mutually_exclusive_group()
+    source.add_argument("--sun-website", action="store_true",
+                        help="Sun Life website CSVs for new contributions and fund purchases")
+    parser.add_argument("--include-unpaired", action="store_true",
+                        help="Include verified single-contributor dates in --sun-website exports")
+    source.add_argument("--sun-statements", action="store_true",
+                        help="Reconcile Sun Life plan PDFs with optional website activity CSVs")
+    parser.add_argument("--from-date", metavar="YYYY-MM-DD",
+                        help="Include Sun Life purchases on or after this date")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--install-launcher", action="store_true",
                       help="Add Statement Extractor to your Linux applications menu")
     mode.add_argument("--check", action="store_true", help="Check files without saving transactions")
     mode.add_argument("-o", "--output", type=Path, help="Destination for the GnuCash CSV")
+    mode.add_argument("--prices", type=Path, help="Statement closing prices or Sun Life website purchase prices")
     parser.add_argument("--report", type=Path, help="Optional destination for the reconciliation CSV")
     args = parser.parse_args(argv)
     if args.install_launcher:
-        if args.files or args.report:
+        if (args.files or args.report or args.sun_statements or args.from_date
+                or args.sun_website or args.include_unpaired):
             parser.error("Run --install-launcher without statements or a report.")
         from gi.repository import GLib
         if __package__:
@@ -627,20 +708,44 @@ def main(argv=None):
             parser.error(str(exc))
         return 0
     if not args.files:
-        if args.check or args.output or args.report:
-            parser.error("Select PDF statements or Direct Investing CSVs for command-line processing")
+        if (args.check or args.output or args.report or args.sun_statements
+                or args.prices or args.from_date or args.sun_website or args.include_unpaired):
+            parser.error("Select PDFs or CSVs for command-line processing")
         if __package__:
             from .desktop import launch
         else:
             from desktop import launch
         return launch(process_files, edit_settings)
 
-    if args.output and args.report and args.output.resolve() == args.report.resolve():
-        parser.error("Choose different files for the transactions and report")
-    batch = process_files(args.files)
+    if args.prices and not (args.sun_statements or args.sun_website):
+        parser.error("--prices requires --sun-statements or --sun-website")
+    if args.include_unpaired and not args.sun_website:
+        parser.error("--include-unpaired requires --sun-website")
+    if args.sun_statements and args.output:
+        parser.error("Statement review only writes --report or --prices. No transactions are generated.")
+    destination = args.output or args.prices
+    if destination and args.report and destination.resolve() == args.report.resolve():
+        parser.error("Choose different files for the export and report")
+    if args.from_date is not None and (not args.sun_website or not args.from_date):
+        parser.error("--from-date requires --sun-website and a purchase date (YYYY-MM-DD)")
     try:
+        batch = process_files(args.files, from_date=args.from_date,
+                              statements=args.sun_statements, website=args.sun_website,
+                              include_unpaired=args.include_unpaired)
         if args.report:
             batch.save(args.report, report=True)
+        if args.sun_statements:
+            print(f"{len(batch.prices)} distinct statement prices. No transactions generated.")
+            for row in batch.checks:
+                print(f"{row.get('Date', '')} {row['Status']} {row.get('Source', '')} "
+                      f"{row.get('Activity', '')} {row.get('Details', '')}")
+            if batch.errors:
+                print("Validation failed. No price CSV written.", file=sys.stderr)
+                return 1
+            if args.prices:
+                batch.save(args.prices, prices=True)
+                print(f"Saved closing prices to {args.prices}")
+            return 0
         for entry in batch.capital_returns:
             print(f"{entry['Date']} {entry['Account']} return of capital ${entry['Value']:.2f} "
                   "requires separate book-cost review. Excluded from import CSV.")
@@ -649,7 +754,13 @@ def main(argv=None):
                 print(f"{path}: {error}", file=sys.stderr)
             print("Validation failed. No import CSV written.", file=sys.stderr)
             return 1
-        if batch.brokerage:
+        if batch.sun_life:
+            print(batch.sun_summary())
+            print("Deposits and purchases use Sun Life posting dates. Exclude previously recorded contributions.")
+            for check in batch.checks:
+                if check["Status"] != "Deposit + Buy":
+                    print(f"{check['Source']} {check['Date']} {check['Status']}: {check['Details']}")
+        elif batch.brokerage:
             for row in batch.contributions:
                 print(f"Excluded {row['Account']} contribution ${row['Value']:.2f} "
                       f"{row['Date']} (settled {row['Settlement Date']}). Verify in chequing.")
@@ -659,7 +770,10 @@ def main(argv=None):
         else:
             print(f"All {len(batch.checks)} balances matched.")
         print(f"{len(batch.rows)} import rows. Skipped {batch.duplicates} duplicates.")
-        if args.output and batch.rows:
+        if args.prices:
+            batch.save(args.prices, prices=True)
+            print(f"Saved purchase prices to {args.prices}")
+        elif args.output and batch.rows:
             batch.save(args.output)
             print(f"Saved transactions to {args.output}")
         elif not batch.rows:

@@ -10,10 +10,10 @@ gi.require_version("Gtk", "3.0")
 from gi.repository import GLib, GObject, Gtk, Pango
 
 if __package__:
-    from .configuration import ACTIONS, DEFAULT_INTEREST, GRANT_LABELS, InvalidSetting
+    from .configuration import ACTIONS, DEFAULT_INTEREST, GRANT_LABELS, SUN_FIELDS, InvalidSetting
     from .widgets import button, label, line, page_heading, style
 else:
-    from configuration import ACTIONS, DEFAULT_INTEREST, GRANT_LABELS, InvalidSetting
+    from configuration import ACTIONS, DEFAULT_INTEREST, GRANT_LABELS, SUN_FIELDS, InvalidSetting
     from widgets import button, label, line, page_heading, style
 
 
@@ -187,6 +187,7 @@ class SettingsPage(Gtk.Box):
         self.etfs = MappingTable(draft.etfs, etfs=True)
         self.tabs.append_page(self.broker_accounts, Gtk.Label(label="Direct Investing"))
         self.tabs.append_page(self.etfs, Gtk.Label(label="CAD ETFs"))
+        self.tabs.append_page(self.sun_fields(), Gtk.Label(label="Sun Life"))
         self.tabs.set_sensitive(not draft.load_failed)
         self.save_button.set_sensitive(not draft.load_failed)
         self.tabs.show_all()
@@ -308,8 +309,27 @@ class SettingsPage(Gtk.Box):
             self.fund_grants.bind_property("active", widget, "sensitive", GObject.BindingFlags.SYNC_CREATE)
         return scroller(form)
 
+    def sun_fields(self):
+        form = style(Gtk.Grid(row_spacing=12, column_spacing=20, valign=Gtk.Align.START),
+                     "settings-tab")
+        hint = label("Enter the fund name printed on your plan statement. For website imports, also enter "
+                     "all four GnuCash accounts for contributions and purchases.", "muted")
+        hint.set_line_wrap(True)
+        hint.set_max_width_chars(75)
+        form.attach(hint, 0, 0, 2, 1)
+        self.sun_life = {}
+        for row, (key, title) in enumerate(SUN_FIELDS.items(), 1):
+            prompt = "Exact plan label" if key == "fund_name" else "Full GnuCash account path"
+            field = self.sun_life[key] = entry(self.draft.sun_life[key], prompt, title)
+            form.attach(label(title, "field-title"), 0, row, 1, 1)
+            form.attach(field, 1, row, 1, 1)
+        return scroller(form)
+
     def focus_error(self, error):
-        if error.field.startswith(("broker_", "etf_")):
+        if error.field in self.sun_life:
+            self.tabs.set_current_page(6)
+            widget = self.sun_life[error.field]
+        elif error.field.startswith(("broker_", "etf_")):
             broker = error.field.startswith("broker_")
             self.tabs.set_current_page(4 if broker else 5)
             table = self.broker_accounts if broker else self.etfs
@@ -335,6 +355,7 @@ class SettingsPage(Gtk.Box):
             "accounts": self.accounts.values(),
             "broker_accounts": self.broker_accounts.values(),
             "etfs": self.etfs.values(),
+            "sun_life": {key: field.get_text() for key, field in self.sun_life.items()},
             "actions": self.actions.values(),
             "cash_suffix": self.cash_suffix.get_text(),
             "reinvest": self.reinvest.get_text(),

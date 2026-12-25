@@ -32,13 +32,13 @@ def install_launcher(data_home=None):
     for key, value in {
         "Type": "Application",
         "Name": APP_NAME,
-        "Comment": "Convert RBC investment statements to GnuCash CSV",
+        "Comment": "Convert RBC and Sun Life activity to GnuCash CSV",
         "Exec": " ".join(map(desktop_arg, command)),
         "Icon": APP_ID,
         "StartupWMClass": WINDOW_CLASS,
         "Terminal": "false",
         "Categories": "Office;Finance;",
-        "Keywords": "RBC;GnuCash;PDF;CSV;",
+        "Keywords": "RBC;Sun Life;RRSP;GnuCash;PDF;CSV;",
     }.items():
         entry.set_string("Desktop Entry", key, value)
 
