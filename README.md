@@ -30,6 +30,79 @@ The app never scans a folder automatically. PDFs and exports from the old folder
 layout are preserved locally in `archive/`. Select only periods you still need
 to import.
 
+## One GnuCash preset for both sources
+
+PDF statements and Direct Investing activity now produce **the same 12
+transaction columns in the same order**. Use one preset for both. Keep
+processing the two input formats separately so each has the right checks.
+An account-tree CSV or reconciliation report is a different file.
+
+### Update NActivityParser once
+
+1. In GnuCash, select **File → Import → Import Transactions from CSV**.
+   Open a newly generated transaction file. On **Import Preview**, select
+   **NActivityParser** under **Load and Save Settings**.
+2. Keep **UTF-8**, comma, **y-m-d**, one leading line skipped, no trailing
+   or alternate lines skipped, and **Multi-split** off. Leave the base
+   account empty. Keep the existing currency number format.
+3. Keep columns 1–8 as shown below. Change the four **None** selections in
+   columns 9–12 to match the new header. Scroll right if needed.
+4. Click the **Save** icon beside the preset name and confirm replacement
+   if prompted. No manual edit to the book or the `.gcm` settings file is
+   needed. Check the account matches and any possible duplicates before applying.
+
+| Column | GnuCash picker | What it preserves |
+| --- | --- | --- |
+| 1 | Date | PDF activity date or brokerage trade/activity date |
+| 2 | Description | The same description the app generated previously, including the PDF filename where applicable |
+| 3 | Action | Buy, Reinvest, Withdraw, Distribution or the configured PDF action |
+| 4 | Value | Signed CAD value for the first account |
+| 5 | Price | Reported trade price per unit, blank for cash entries |
+| 6 | Amount | Signed units for a security or signed CAD for a cash, savings or grant deposit entry |
+| 7 | Account | First account, including the exact security account for trades |
+| 8 | Transfer Account | Other side of the entry, typically cash or income |
+| 9 | **Notes** | Transaction history, including PDF post-trade holdings and market value or deposit balance, or the broker's settlement date, activity details and source |
+| 10 | **Memo** | First account's memo, including ticker or fund code and name when available |
+| 11 | **Transfer Memo** | Other account's memo, including the purpose of the transfer, ticker and trade details where applicable |
+| 12 | **Transaction Commodity** | CAD, the transaction currency for the supported portfolios |
+
+For reference, the expected mapping in the `[Import csv,transaction - NActivityParser]`
+section of the per-book `.gcm` preferences file is
+
+```ini
+ColumnTypes=Date;Description;Action;Value;Price;Amount;Account;Transfer Account;Notes;Memo;Transfer Memo;Transaction Commodity;
+```
+
+**Older files** should be regenerated from the original input before using
+this updated preset. The old PDF export used the spelling `Trancfer Account`
+in position 8 and four extra review fields at the end. The old brokerage
+export used a different order. Updating a preset or regenerating a CSV
+does not update past transactions. Avoid importing an already accepted period.
+
+### Why these fields
+
+GnuCash 5.18 has no **Symbol** or **Settlement Date** transaction picker.
+The Stock or Mutual Fund account identifies the security. A cash distribution
+also carries the symbol in the memos. Settlement belongs in Notes. Keep
+**Reconcile Date** for actual reconciliation. GnuCash gives an explicit
+**Value** precedence over a calculated price times amount, so actual cash
+totals survive rounding. The transfer memo also retains the quoted unit price.
+
+The other picker choices serve different purposes.
+
+| Unused picker choices | Reason |
+| --- | --- |
+| None | Ignores a column. All 12 new transaction columns have a mapping. |
+| Number, Transfer Action | The supported sources provide no separate transaction number or second action. |
+| Amount (Negated), Value (Negated) | Values already use the sign for the first account. |
+| Transfer Amount, Transfer Amount (Negated) | The CAD transfer balances the explicit CAD value automatically. |
+| Reconciled, Reconcile Date, Transfer Reconciled, Transfer Reconcile Date | Imported activity does not establish that either side was reconciled. |
+| Void Reason | No supported activity voids a transaction. |
+| Transaction ID | Available in multi-split mode for grouping rows. Each exported row here is a complete two-account transaction. |
+
+See the [GnuCash import manual](https://gnucash.org/docs/v5/C/gnucash-manual/trans-import.html)
+and [5.18 CSV field definitions and split calculations](https://github.com/Gnucash/gnucash/blob/5.18/gnucash/import-export/csv-imp/gnc-imp-props-tx.cpp).
+
 ## RBC Direct Investing
 
 Use the original English **Activity Export** from RBC, including the header
@@ -49,13 +122,10 @@ The app does not read your book or remember previous exports.
    Check **Excluded** against chequing by amount and activity or settlement date.
    The app always omits recognized cash contributions. Record any missing
    transfer once in GnuCash. The command line lists these exclusions as well.
-4. Save a **separate GnuCash import preset** for this format. Use comma,
-   UTF-8, year-month-day, skip one header line and leave multi-split off.
-   Map the first seven columns to **Date**, **Description**, **Account**,
-   **Transfer Account**, **Amount**, **Value** and **Action**, respectively.
-   Leave **Price**, **Symbol** and **Settlement Date** unmapped. Amount holds
-   units for purchases and CAD for cash receipts. Value is the CAD total.
-   The PDF format has different columns.
+4. Use the [shared GnuCash preset](#one-gnucash-preset-for-both-sources).
+   The preview still shows **Symbol** and **Settlement Date** separately.
+   Notes retain RBC's receipt or trade details, including record and payment
+   dates when present. The app masks the account number in broker filenames.
 
 Purchases use the trade date and draw from cash. Distributions use RBC's
 actual cash value because the per-unit rate is rounded. A negative
@@ -191,10 +261,11 @@ event. The script has no history of earlier GnuCash imports.
 
 ## Check the CSV from PDF statements before importing
 
-- `Account` and `Trancfer Account` (as spelled in the CSV) are the two sides
+- `Account` and `Transfer Account` are the two sides
   of each transaction. Purchases draw from `:Cash` and withdrawals return money there.
-- `Value` is dollars, `Price` is dollars per unit, and `Amount` is units traded.
-  `SavingsDeposit` is a separate subaccount with no price or units.
+- `Value` is dollars and `Price` is dollars per unit. `Amount` is units traded
+  for funds. For `SavingsDeposit` and the cash leg of a grant, `Amount` equals
+  the signed CAD value and `Price` is blank.
 - Fund reinvestments default to `Income:Dividends`. RBC's general income
   label does not specify the distribution's exact composition. Savings
   `Interest Reinvested` uses `Income:Interest Income:Savings Interest`.

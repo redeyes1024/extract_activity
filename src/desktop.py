@@ -21,12 +21,16 @@ else:
     from widgets import button, label, line, page_heading, style
 
 ASSETS = Path(__file__).with_name("assets")
+HISTORY = [
+    ("Notes", "Notes", 520), ("Memo", "Memo", 355), ("Transfer Memo", "Transfer memo", 370),
+]
 TRANSACTIONS = [
     ("Date", "Date", 116), ("Action", "Action", 110), ("Fund code", "Fund", 96),
     ("Value", "Value ($)", 125), ("Price", "Price ($)", 112), ("Amount", "Units", 108),
     ("Account", "Account", 320), ("Trancfer Account", "Transfer account", 310),
     ("Description", "Description", 430), ("Units you own (post)", "Units held", 125),
     ("Total value ($)", "Total value ($)", 150), ("Fund name", "Fund name", 330),
+    *HISTORY,
 ]
 BALANCES = [
     ("Status", "Status", 130), ("Source PDF", "File name", 305),
@@ -42,6 +46,7 @@ BROKER_TRADES = [
     ("Value", "Value (CAD)", 130), ("Units", "Units", 92), ("Price", "Price (CAD)", 130),
     ("Account", "Account", 360), ("Transfer Account", "Transfer account", 360),
     ("Settlement Date", "Settlement", 128), ("Description", "Description", 350),
+    *HISTORY,
 ]
 PORTFOLIO = [
     ("Account", "Account", 410), ("Measure", "Measure", 110),

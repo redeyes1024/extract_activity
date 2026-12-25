@@ -97,6 +97,51 @@ class ExtractorTests(unittest.TestCase):
             accounts = [app.reconcile(p, seen)[0][0]["Account"] for p in positions]
             self.assertEqual(accounts, ["Assets:Test:RBF123", "Assets:Test:RBF1234"])
 
+    def test_one_gnucash_preset_for_both_formats(self):
+        from tests.test_direct_investing import MAPPINGS, BUY as ETF_BUY, activity
+
+        columns = ["Date", "Description", "Action", "Value", "Price", "Amount",
+                   "Account", "Transfer Account", "Notes", "Memo", "Transfer Memo",
+                   "Transaction Commodity"]
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            pdf = root / 'Example, "one".pdf'
+            text = mutual(BUY.replace("Contribution", "Grant - 01")) + "\n" + savings()
+            with patch.object(app, "read_statement", return_value=parse(text, pdf.name)):
+                statements = app.process_files([pdf])
+            with patch.object(app, "DIRECT_ROWS", MAPPINGS):
+                trades = app.process_files([activity(root / "activity.csv", [ETF_BUY])])
+            for batch in (statements, trades):
+                self.assertFalse(batch.errors)
+                output = root / "transactions.csv"
+                batch.save(output)
+                with output.open(newline="", encoding="utf-8") as stream:
+                    reader = csv.DictReader(stream, strict=True)
+                    self.assertEqual(reader.fieldnames, columns)
+                    saved = list(reader)
+                self.assertEqual([row["Description"] for row in saved],
+                                 [row["Description"] for row in batch.rows])
+                for row in saved:
+                    self.assertEqual(row["Transaction Commodity"], "CAD")
+                    self.assertTrue(all(row[key] for key in columns if key != "Price"))
+                if batch is statements:
+                    buy, grant, deposit, withdrawal = saved
+                    self.assertEqual(buy["Description"], f"Grant - 01 src = {pdf.name}")
+                    self.assertEqual(buy["Amount"], "8.000")
+                    self.assertIn("18.000 units", buy["Notes"])
+                    self.assertIn("CAD 450.00", buy["Notes"])
+                    self.assertIn("2025-03-31", buy["Notes"])
+                    self.assertIn("Example Portfolio", buy["Memo"])
+                    self.assertIn("RBF1234", buy["Transfer Memo"])
+                    self.assertEqual(grant["Transfer Account"], "Income:Grant")
+                    self.assertEqual(grant["Description"], buy["Description"])
+                    self.assertNotEqual(grant["Memo"], buy["Memo"])
+                    self.assertIn("900.00", withdrawal["Notes"])
+                    for movement in (grant, deposit, withdrawal):
+                        self.assertEqual(movement["Amount"], movement["Value"])
+                        self.assertEqual(movement["Price"], "")
+                    self.assertEqual(withdrawal["Amount"], "-200.00")
+
     def test_missing_or_unrecognized_header_cannot_reuse_previous_fund(self):
         for text in (mutual().replace(FUND, ""), mutual() + "\nExample (RBFbad)\n" + BUY,
                      mutual() + "\nOther (XYZ123)\n" + BUY, mutual() + "\n" + BUY):

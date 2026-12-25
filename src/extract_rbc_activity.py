@@ -68,10 +68,11 @@ except (OSError, ConfigError, ValueError) as error:
     ACCOUNT_MAP = {}
 
 
-# Keep the historical spelling and order for saved GnuCash import mappings.
+# The first eight positions match the existing PDF import preset. The four
+# remaining positions were previously unmapped, so the preset can be upgraded.
 COLUMNS = [
     "Date", "Description", "Action", "Value", "Price", "Amount", "Account",
-    "Trancfer Account", "Units you own (post)", "Total value ($)", "Fund code", "Fund name",
+    "Transfer Account", "Notes", "Memo", "Transfer Memo", "Transaction Commodity",
 ]
 REPORT_COLUMNS = [
     "Source PDF", "Closing date", "Account", "Measure", "Opening", "Change",
@@ -203,12 +204,31 @@ def parse_transaction(date, rest, position):
         "Total value ($)": total,
         "Fund code": position.code,
         "Fund name": position.name,
+        "Derived value": derive_value,
     }
 
 
-def export_rows(record, source):
-    description = f"{record['Description']} src = {source}"
-    yield {**record, "Description": description}
+def export_rows(record, position):
+    """Keep the original PDF description and give each side its own register memo."""
+    activity = record["Description"]
+    description = f"{activity} src = {position.source}"
+    statement = f"Statement ending {position.closing_date}." if position.closing_date else ""
+    code = record["Fund code"]
+    total = record["Total value ($)"]
+    if code:
+        memo = f"{code} — {record['Fund name']}"
+        transfer_memo = f"{activity} — {record['Amount']} {code} units at CAD {record['Price']}"
+        notes = f"Holding after trade {record['Units you own (post)']} units, market value CAD {total}."
+        if record.get("Derived value"):
+            notes += " Transfer value calculated from units and price."
+    else:
+        memo = record["Fund name"]
+        transfer_memo = f"{activity} — {memo}"
+        notes = f"Deposit balance after activity CAD {total}."
+    yield {
+        **record, "Description": description, "Notes": f"{notes} {statement}".strip(),
+        "Memo": memo, "Transfer Memo": transfer_memo,
+    }
     if FUND_GRANTS and record["Fund code"] and GRANT_RE.fullmatch(record["Description"]):
         # The funding entry and its purchase must be kept or skipped together.
         yield {
@@ -218,6 +238,9 @@ def export_rows(record, source):
             "Value": record["Value"],
             "Account": record["Trancfer Account"],
             "Trancfer Account": grant_income(record["Description"]),
+            "Notes": f"Grant deposited to cash for the {code} purchase. {statement}".strip(),
+            "Memo": f"{activity} — funding for {code}",
+            "Transfer Memo": f"{activity} — RESP cash deposit",
         }
 
 
@@ -417,7 +440,7 @@ def reconcile(position, seen):
             duplicates[seen[event]] += 1
         else:
             seen[event] = position.source
-            rows.extend(export_rows(record, position.source))
+            rows.extend(export_rows(record, position))
 
     calculated = position.opening + change if position.opening is not None else None
     difference = None
@@ -443,6 +466,25 @@ def reconcile(position, seen):
         "Statement closing": position.closing, "Difference": difference,
         "Transactions": sum(occurrences.values()), "Duplicates skipped": duplicates.total(),
         "Status": status, "Details": " | ".join(issues),
+    }
+
+
+def import_row(record):
+    """Project either preview onto the same one-line GnuCash transaction format."""
+    # PDF previews keep the original key and leave units blank on cash-only
+    # entries. In GnuCash the Amount of a CAD account is its signed CAD value.
+    transfer = record.get("Transfer Account") or record["Trancfer Account"]
+    amount = record.get("Amount")
+    if amount in ("", None):
+        if record.get("Price") or record.get("Fund code"):
+            raise ValueError("Missing security quantity.")
+        amount = record["Value"]
+    return {
+        "Date": record["Date"], "Description": record["Description"],
+        "Action": record["Action"], "Value": record["Value"], "Price": record.get("Price"),
+        "Amount": amount, "Account": record["Account"], "Transfer Account": transfer,
+        "Notes": record["Notes"], "Memo": record["Memo"], "Transfer Memo": record["Transfer Memo"],
+        "Transaction Commodity": "CAD",
     }
 
 
@@ -493,16 +535,15 @@ class Batch:
                 raise ValueError("Some statements failed validation. Review the errors first.")
             if not self.rows:
                 raise ValueError("No transactions to export.")
-        if self.brokerage:
-            write_csv(path, direct.REPORT_COLUMNS if report else direct.COLUMNS,
-                      self.checks + self.excluded if report else self.rows)
+            write_csv(path, COLUMNS, map(import_row, self.rows))
+        elif self.brokerage:
+            write_csv(path, direct.REPORT_COLUMNS, self.checks + self.excluded)
         else:
-            write_csv(path, REPORT_COLUMNS if report else COLUMNS,
-                      self.checks if report else self.rows)
+            write_csv(path, REPORT_COLUMNS, self.checks)
 
 
 def process_files(paths, progress=None):
-    """Process one source format per batch so GnuCash column mappings stay distinct."""
+    """Use the appropriate source-specific validation and report for each batch."""
     files = sorted({Path(path).absolute() for path in paths},
                    key=lambda path: (path.name, str(path)))
     batch = Batch(files)

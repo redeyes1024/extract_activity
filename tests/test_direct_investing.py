@@ -61,17 +61,27 @@ class BrokerageTests(unittest.TestCase):
         with self.output.open() as stream:
             buy, distribution, reinvestment = csv.DictReader(stream)
         self.assertEqual(buy["Date"], "2026-03-03")
+        self.assertEqual(buy["Description"], "RBC DI ABC Buy (Plan)")
+        self.assertIn("Settlement date 2026-03-04", buy["Notes"])
+        self.assertIn('"ISSUER CONNECTED TO RBC INC."', buy["Notes"])
+        self.assertEqual(buy["Memo"], "ABC — Example, fund")
+        self.assertIn("10 ABC", buy["Transfer Memo"])
         self.assertEqual(buy["Amount"], "10")
         self.assertEqual(buy["Value"], "200.10")
         self.assertEqual(distribution["Transfer Account"], INCOME)
         self.assertEqual(distribution["Amount"], "22.74")
         self.assertEqual(distribution["Account"], PARENT + ":Cash")
         self.assertEqual(distribution["Price"], "")
+        self.assertIn("2.27 per unit", distribution["Notes"])
+        self.assertIn("DIST ON 10 SHS", distribution["Notes"])
+        self.assertIn("ABC", distribution["Transfer Memo"])
         self.assertEqual(reinvestment["Transfer Account"], PARENT + ":Cash")
         self.assertEqual(reinvestment["Account"], PARENT + ":ETFs:ABC")
         self.assertEqual(reinvestment["Amount"], "1")
         self.assertEqual(reinvestment["Price"], "20.5468")
         self.assertEqual(reinvestment["Value"], "20.55")
+        self.assertIn("REINV@C$20.5468 REC 03/20/26", reinvestment["Notes"])
+        self.assertEqual(reinvestment["Description"], "RBC DI ABC Reinvest (Plan)")
         self.assertNotIn(ACCOUNT, self.output.read_text())
         batch.save(self.other, report=True)
         self.assertIn("Contribution", self.other.read_text())
@@ -81,6 +91,17 @@ class BrokerageTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 batch.save(dest, report=True)
         self.assertEqual(self.path.read_bytes(), raw)
+
+    def test_different_source_annotations_do_not_duplicate_a_trade(self):
+        changed = BUY.copy()
+        changed[3], changed[10] = "Renamed fund", "Updated disclosure"
+        first = activity(self.root / f"Activity {ACCOUNT}, March.csv", [BUY])
+        other = activity(self.other, [changed])
+        batch = app.process_files([first, other])
+        self.assertEqual((len(batch.rows), batch.duplicates), (1, 1))
+        batch.save(self.output)
+        self.assertNotIn(ACCOUNT, self.output.read_text())
+        self.assertIn("Activity [account], March.csv", self.output.read_text())
 
     def test_bad_input_never_exports_partial_account(self):
         for row, col, value in [(BUY, 1, "Sell"), (BUY, 2, "NEW"), (BUY, 4, "0"),

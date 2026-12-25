@@ -3,14 +3,12 @@
 import csv
 import re
 from collections import Counter, defaultdict
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import date
 from decimal import Decimal, ROUND_HALF_UP
 
 HEADER = ["Date", "Activity", "Symbol", "Symbol Description", "Quantity", "Price",
           "Settlement Date", "Account", "Value", "Currency", "Description"]
-COLUMNS = ["Date", "Description", "Account", "Transfer Account", "Amount", "Value",
-           "Action", "Price", "Symbol", "Settlement Date"]
 REPORT_COLUMNS = ["Status", "Account", "Measure", "Change", "Date", "Settlement Date",
                   "Symbol", "Value", "Source CSV", "Details"]
 MONTHS = ("January February March April May June July August September October "
@@ -45,6 +43,7 @@ def read_row(line):
         fields = next(csv.reader([prefix + '"'], strict=True))
         if len(fields) != len(HEADER) or fields[1] != "Buy":
             raise
+        fields[-1] += marker + disclosure.rstrip('"') + '"'
         return fields
 
 
@@ -58,12 +57,32 @@ class Activity:
     cash: Decimal
     units: Decimal = Decimal(0)
     price: Decimal | None = None
+    # Keep statement annotations out of the financial identity used for overlaps.
+    name: str = field(default="", compare=False)
+    detail: str = field(default="", compare=False)
+    distribution_rate: str = field(default="", compare=False)
+
+    def history(self, source):
+        """Retain the trade context on the transaction and on both register entries."""
+        memo = f"{self.symbol} — {self.name}" if self.name else self.symbol
+        activity = "Dividends (REI)" if self.action == "Reinvest" else self.action
+        notes = [f"Settlement date {self.settlement}.", f"RBC {activity}."]
+        if self.distribution_rate:
+            notes.append(f"Reported distribution rate CAD {self.distribution_rate} per unit.")
+        if self.detail:
+            notes.append(self.detail if self.detail.endswith((".", '."')) else self.detail + ".")
+        notes.append(f"Source {source.replace(self.number, '[account]')}")
+        if self.units:
+            transfer_memo = f"{self.action} {self.units} {self.symbol} at CAD {self.price}"
+        else:
+            transfer_memo = f"{self.symbol} distribution"
+        return {"Notes": " ".join(notes), "Memo": memo, "Transfer Memo": transfer_memo}
 
 
 def parse_activity(fields, account, etfs):
     if len(fields) != len(HEADER):
         raise ValueError(f"Expected {len(HEADER)} columns, found {len(fields)}.")
-    day, kind, symbol, _, quantity, price, settlement, number_id, value, currency, description = (
+    day, kind, symbol, name, quantity, price, settlement, number_id, value, currency, description = (
         cell.strip() for cell in fields
     )
     if number_id != account:
@@ -80,11 +99,15 @@ def parse_activity(fields, account, etfs):
         raise ValueError(f"Unsupported activity {kind!r}. Review this file manually.")
     if symbol not in etfs:
         raise ValueError(f"Unknown symbol {symbol!r}. Register it in Settings → CAD ETFs if applicable.")
+    # RBC repeats the fund name in the narrative. Keep it once in the memo.
+    narrative = description.removeprefix("REI - ") if kind == "Dividends" else description
+    detail = " ".join(narrative.removeprefix(name).split())
     if kind == "Distribution":
         if cash <= 0 or quantity or description.startswith("REI"):
             raise ValueError("Expected a positive cash distribution without new units.")
         # RBC rounds its per-unit distribution rate. Only Value is the cash received.
-        return Activity(account, day, settlement, "Distribution", symbol, cash)
+        return Activity(account, day, settlement, "Distribution", symbol, cash,
+                        name=name, detail=detail, distribution_rate=price)
 
     action = "Buy"
     if kind == "Dividends":
@@ -102,7 +125,7 @@ def parse_activity(fields, account, etfs):
     cost = units * rate
     if cost.adjusted() > 18 or cost.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP) != -cash:
         raise ValueError(f"{symbol} cost differs from units × price. Check fees or rounding.")
-    return Activity(account, day, settlement, action, symbol, cash, units, rate)
+    return Activity(account, day, settlement, action, symbol, cash, units, rate, name, detail)
 
 
 def read_activity(path, parents, etfs):
@@ -201,6 +224,7 @@ def populate(batch, mappings, suffix, progress):
                 "Transfer Account": cash if row.units else incomes[row.number],
                 "Amount": row.units or row.cash, "Value": abs(row.cash),
                 "Action": row.action, "Price": row.price, "Symbol": row.symbol,
+                **row.history(path.name),
             })
         # Preserve separate identical fills within one export. Only compare across files.
         seen |= occurrences

@@ -159,10 +159,13 @@ below are relative to `Assets:Investments` and `Income:Investments` respectively
   the CLI. `src/direct_investing.py` handles brokerage CSVs. Keep the two
   sources in separate batches. The GTK interface is in `src/desktop.py`.
   Settings live in `src/configuration.py` and `src/settings_page.py`.
-- Preserve existing import presets. The PDF CSV intentionally spells
-  `Trancfer Account` that way. The Direct Investing CSV uses `Transfer Account`.
-  Its `Amount` holds units for purchases or CAD for cash receipts. `Value`
-  holds CAD. See `README.md` for the full column mappings.
+- Keep one 12-column GnuCash transaction format for both sources. Preserve
+  the first eight positions of the user's `NActivityParser` preset and the
+  exact generated descriptions. Export `Transfer Account` at position 8
+  even though the original PDF preview uses `Trancfer Account` internally.
+  The last four fields are Notes, Memo, Transfer Memo and Transaction
+  Commodity. `Amount` holds signed units or signed CAD for cash-only entries.
+  `Value` holds CAD. See `README.md` for the full mappings.
 - Use `Decimal` and the source precision. Validate whole files before emitting
   rows. Report failures explicitly. Deduplicate overlapping inputs within a
   batch while preserving legitimate repeated fills. There is no cross-run
