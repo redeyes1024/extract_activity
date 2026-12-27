@@ -146,6 +146,12 @@ below are relative to `Assets:Investments` and `Income:Investments` respectively
   a reinvestment purchase. Match the same account, date and ETF distribution.
   Count income once. For example, a $60 distribution followed by a $45
   purchase of one unit leaves $15 in cash and increases holdings by one unit.
+- In the multi-split export, keep each portfolio's same-day ETF distribution
+  and its reinvestment fills in one transaction. Credit gross income, debit
+  the security at actual cost and debit only the remainder to cash. For
+  cash-only payouts include a zero-quantity, zero-value ETF split. Advanced
+  Portfolio needs this link to recognize the income. Do not count a
+  reinvestment as new money or put a distribution rate in the price field.
 - Portfolio changes include excluded contributions. Treat them as closing
   balances only with complete history and zero opening balances. Validate
   against statements or a user-provided snapshot when available.
@@ -191,9 +197,15 @@ below are relative to `Assets:Investments` and `Income:Investments` respectively
   in a separate batch. `src/sun_statements.py` handles statement comparisons.
   The GTK interface is in `src/desktop.py`.
   Settings live in `src/configuration.py` and `src/settings_page.py`.
-- Keep one 12-column GnuCash transaction format for all sources. Preserve
-  the first eight positions of the user's `NActivityParser` preset and the
-  exact generated descriptions. Export `Transfer Account` at position 8
+- Use one 11-column `NActivityMulti` preset for all transaction sources.
+  The desktop defaults to multi-split. The CLI enables it with `--multi-split`.
+  In `src/gnucash_export.py` keep splits adjacent with a unique transaction
+  ID per group and signed CAD values totalling zero. Group IDs are file-local.
+  Preserve descriptions, retaining any combined reinvestment description
+  in Notes. Each holding's Amount is signed units and each cash Amount is
+  signed CAD. Prices and review files remain separate.
+- Preserve the older 12-column `NActivityParser` format for single-line
+  exports across all sources. Export `Transfer Account` at position 8
   even though the original PDF preview uses `Trancfer Account` internally.
   The last four fields are Notes, Memo, Transfer Memo and Transaction
   Commodity. `Amount` holds signed units or signed CAD for cash-only entries.

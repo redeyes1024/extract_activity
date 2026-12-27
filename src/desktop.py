@@ -48,6 +48,12 @@ BROKER_TRADES = [
     ("Settlement Date", "Settlement", 128), ("Description", "Description", 350),
     *HISTORY,
 ]
+SPLITS = [
+    ("Transaction ID", "ID", 94), ("Date", "Date", 113), ("Action", "Action", 114),
+    ("Account", "Account", 286), ("Amount", "Units or CAD", 124), ("Value", "Value (CAD)", 119),
+    ("Price", "Price (CAD)", 125), ("Description", "Description", 350),
+    ("Memo", "Memo", 340), ("Notes", "Notes", 510),
+]
 PORTFOLIO = [
     ("Account", "Account", 410), ("Measure", "Measure", 110),
     ("Change", "Net change", 130), ("Details", "Details", 335),
@@ -176,6 +182,7 @@ class Extractor(Gtk.Box):
         self.edit_settings = edit_settings
         self.busy = False
         self.batch = None
+        self.multi_split = True
         style(self, "extractor")
         self.first = self.step("1", "Statements")
         self.second = self.step("2", "Results")
@@ -463,7 +470,12 @@ class Extractor(Gtk.Box):
             self.message("Could not process statements", error)
             return
         self.batch = batch
-        page = self.results_page()
+        try:
+            page = self.results_page()
+        except ValueError as exc:
+            self.batch = None
+            self.message("Could not prepare transactions", str(exc))
+            return
         self.pages.add_named(page, "results")
         page.show_all()
         self.pages.set_visible_child_name("results")
@@ -480,7 +492,8 @@ class Extractor(Gtk.Box):
             summary += f"  ·  {batch.duplicates} {noun} skipped"
         report = button("Save report", "document-save-symbolic", lambda: self.save(report=True))
         if batch.brokerage:
-            summary += f"  ·  {len(batch.contributions)} contributions excluded"
+            excluded = len(batch.contributions)
+            summary += f"  ·  {excluded} {'contribution' if excluded == 1 else 'contributions'} excluded"
         title = "Direct Investing" if batch.brokerage else "Processing results"
         review = batch.sun_life == "statements"
         if review:
@@ -543,7 +556,41 @@ class Extractor(Gtk.Box):
                          "and verify the date range against previous imports.", "muted")
             note.set_line_wrap(True)
             body.add(note)
+        if not review and batch.rows:
+            self.format_picker = Gtk.ComboBoxText()
+            self.format_picker.get_accessible().set_name("GnuCash CSV format")
+            self.format_picker.append("multi", "Multi-split · NActivityMulti")
+            self.format_picker.append("single", "Single line · NActivityParser")
+            self.format_picker.set_active_id("multi" if self.multi_split else "single")
+            splits = batch.splits()
+            count = len({row["Transaction ID"] for row in splits})
+            hint = label("", "muted")
+            hint.set_line_wrap(True)
+            hint.set_hexpand(True)
+            body.add(line(self.format_picker, hint, gap=14))
+            split_view = preview(splits, SPLITS, "")
+            split_view.show_all()
+            split_view.set_no_show_all(True)
+
+            def change_format(combo):
+                self.multi_split = combo.get_active_id() == "multi"
+                split_view.set_visible(self.multi_split)
+                if self.multi_split:
+                    noun = "transaction" if count == 1 else "transactions"
+                    hint.set_text(f"{count} {noun} in {len(splits)} splits. "
+                                  "Enable Multi-split in GnuCash. Import only one format.")
+                elif batch.brokerage:
+                    hint.set_text("Advanced Portfolio can miss ETF income in this format. "
+                                  "Import only one format.")
+                else:
+                    hint.set_text("Keep Multi-split off in GnuCash. Import only one format.")
+
+            self.format_picker.connect("changed", change_format)
+            change_format(self.format_picker)
+            tabs.append_page(split_view, Gtk.Label(label=f"GnuCash splits ({len(splits)})"))
         for title, records, columns, empty in pages:
+            if title == "Transactions" and batch.brokerage:
+                title = "RBC activity"
             tabs.append_page(preview(records, columns, empty),
                              Gtk.Label(label=f"{title} ({len(records)})"))
         if batch.capital_returns:
@@ -620,6 +667,7 @@ class Extractor(Gtk.Box):
 
     def save(self, report=False, prices=False):
         prices = prices or (not report and self.batch.sun_life == "statements")
+        multi_split = self.multi_split and not report and not prices
         if not report and not prices and self.batch.sun_life == "website":
             if not self.message(
                 "Are these contributions new?",
@@ -639,7 +687,7 @@ class Extractor(Gtk.Box):
         if not report and self.batch.errors:
             if not self.message(
                 "Download a partial export?",
-                f"The CSV will include {len(self.batch.rows)} rows from successful statements only. "
+                "The CSV will include activity from successful files only. "
                 "All files listed as excluded will be omitted.",
                 "Save successful rows",
             ):
@@ -656,6 +704,8 @@ class Extractor(Gtk.Box):
             name = "sun_life_" + self.batch.sun_life
         if prices:
             name = "sun_life_purchase_prices" if self.batch.sun_life == "website" else "sun_life_prices"
+        if multi_split:
+            name += "_multi"
         dialog.set_current_name(name + ("_reconciliation.csv" if report else ".csv"))
         while dialog.run() == Gtk.ResponseType.OK:
             path = Path(dialog.get_filename())
@@ -666,7 +716,8 @@ class Extractor(Gtk.Box):
             ):
                 continue
             try:
-                self.batch.save(path, report=report, prices=prices, allow_partial=True)
+                self.batch.save(path, report=report, prices=prices, allow_partial=True,
+                                multi_split=multi_split)
             except (OSError, ValueError) as error:
                 self.message("Could not save CSV", str(error))
                 continue

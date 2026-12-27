@@ -16,12 +16,14 @@ import pdfplumber
 
 if __package__:
     from . import direct_investing as direct
+    from .gnucash_export import COLUMNS, SPLIT_COLUMNS, import_row, split_rows
     from . import sun_life as sun
     from . import sun_statements
     from .configuration import direct_mappings, direct_rows, sun_values
     from .configuration import DEFAULT_INTEREST, GRANTS, Settings, grant_accounts, load_config, normalized
 else:
     import direct_investing as direct
+    from gnucash_export import COLUMNS, SPLIT_COLUMNS, import_row, split_rows
     import sun_life as sun
     import sun_statements
     from configuration import direct_mappings, direct_rows, sun_values
@@ -73,12 +75,6 @@ except (OSError, ConfigError, ValueError) as error:
     ACCOUNT_MAP = {}
 
 
-# The first eight positions match the existing PDF import preset. The four
-# remaining positions were previously unmapped, so the preset can be upgraded.
-COLUMNS = [
-    "Date", "Description", "Action", "Value", "Price", "Amount", "Account",
-    "Transfer Account", "Notes", "Memo", "Transfer Memo", "Transaction Commodity",
-]
 REPORT_COLUMNS = [
     "Source PDF", "Closing date", "Account", "Measure", "Opening", "Change",
     "Calculated closing", "Statement closing", "Difference", "Transactions",
@@ -474,25 +470,6 @@ def reconcile(position, seen):
     }
 
 
-def import_row(record):
-    """Project each preview onto the same one-line GnuCash transaction format."""
-    # PDF previews keep the original key and leave units blank on cash-only
-    # entries. In GnuCash the Amount of a CAD account is its signed CAD value.
-    transfer = record.get("Transfer Account") or record["Trancfer Account"]
-    amount = record.get("Amount")
-    if amount in ("", None):
-        if record.get("Price") or record.get("Fund code"):
-            raise ValueError("Missing security quantity.")
-        amount = record["Value"]
-    return {
-        "Date": record["Date"], "Description": record["Description"],
-        "Action": record["Action"], "Value": record["Value"], "Price": record.get("Price"),
-        "Amount": amount, "Account": record["Account"], "Transfer Account": transfer,
-        "Notes": record["Notes"], "Memo": record["Memo"], "Transfer Memo": record["Transfer Memo"],
-        "Transaction Commodity": "CAD",
-    }
-
-
 def write_csv(path, columns, records):
     """Replace a previous file only after all rows have been written."""
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -554,8 +531,13 @@ class Batch:
             return len(self.excluded) - len(self.contributions)
         return sum(check.get("Duplicates skipped", 0) for check in self.checks)
 
-    def save(self, path, *, report=False, prices=False, allow_partial=False):
+    def splits(self):
+        return split_rows(self.rows)
+
+    def save(self, path, *, report=False, prices=False, allow_partial=False, multi_split=False):
         path = Path(path)
+        if multi_split and (report or prices or self.sun_life == "statements"):
+            raise ValueError("Multi-split applies only to transaction exports.")
         if path.suffix.lower() != ".csv" or any(path.resolve() == f.resolve() for f in self.files):
             raise ValueError("Choose a CSV file separate from your input files.")
         if self.sun_life == "statements":
@@ -576,7 +558,10 @@ class Batch:
                 raise ValueError("Some statements failed validation. Review the errors first.")
             if not self.rows:
                 raise ValueError("No transactions to export.")
-            write_csv(path, COLUMNS, map(import_row, self.rows))
+            if multi_split:
+                write_csv(path, SPLIT_COLUMNS, self.splits())
+            else:
+                write_csv(path, COLUMNS, map(import_row, self.rows))
         elif self.sun_life:
             write_csv(path, sun.REPORT_COLUMNS, self.checks)
         elif self.brokerage:
@@ -692,7 +677,11 @@ def main(argv=None):
     mode.add_argument("-o", "--output", type=Path, help="Destination for the GnuCash CSV")
     mode.add_argument("--prices", type=Path, help="Statement closing prices or Sun Life website purchase prices")
     parser.add_argument("--report", type=Path, help="Optional destination for the reconciliation CSV")
+    parser.add_argument("--multi-split", action="store_true",
+                        help="Write a multi-split transaction CSV for Advanced Portfolio with -o")
     args = parser.parse_args(argv)
+    if args.multi_split and not args.output:
+        parser.error("--multi-split requires a transaction output file (-o)")
     if args.install_launcher:
         if (args.files or args.report or args.sun_statements or args.from_date
                 or args.sun_website or args.include_unpaired):
@@ -769,12 +758,19 @@ def main(argv=None):
             print("Changes include contributions. No previous imports or opening balances checked.")
         else:
             print(f"All {len(batch.checks)} balances matched.")
-        print(f"{len(batch.rows)} import rows. Skipped {batch.duplicates} duplicates.")
+        if args.multi_split:
+            splits = batch.splits()
+            count = len({r["Transaction ID"] for r in splits})
+            print(f"{count} transactions in {len(splits)} splits. Skipped {batch.duplicates} duplicates.")
+        else:
+            print(f"{len(batch.rows)} import rows. Skipped {batch.duplicates} duplicates.")
         if args.prices:
             batch.save(args.prices, prices=True)
             print(f"Saved purchase prices to {args.prices}")
         elif args.output and batch.rows:
-            batch.save(args.output)
+            batch.save(args.output, multi_split=args.multi_split)
+            if args.multi_split:
+                print("Use the GnuCash multi-split preset. Do not also import the single-line CSV.")
             print(f"Saved transactions to {args.output}")
         elif not batch.rows:
             print("No transactions to export. No import CSV written.")

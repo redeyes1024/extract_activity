@@ -22,7 +22,8 @@ On first use, open **Settings** in the upper right to add your accounts.
    Add more files at any time before processing. Click **File name** or **Size**
    to sort, then click again to reverse the order. Select rows and click
    **Remove** or press Delete to remove them from the list. The files stay on disk.
-2. Click **Process**. Review **Transactions** and the checks for your file type.
+2. Click **Process**. Review **GnuCash splits**, the source transactions and
+   the checks for your file type. The desktop defaults to **Multi-split**.
    Files that fail validation appear above the tables with their error messages.
 3. Click **Download CSV** for transactions or **Save prices** in Sun Life
    statement review. Choose where to save the GnuCash import. If any
@@ -37,12 +38,55 @@ to import.
 
 ## One GnuCash preset for all sources
 
-All transaction exports use **the same 12 columns in the same order**.
-Use one preset and process each input type separately for the appropriate checks.
-Account trees, historical price CSVs and reconciliation reports have their
-own formats. Never import them with the transaction preset.
+Use **NActivityMulti** for all new RBC PDF, RBC Direct Investing and Sun Life
+website transaction exports. Process each source separately. Prices use the
+price importer. Account trees and reconciliation reports have their own formats.
 
-### Update NActivityParser once
+### Set up NActivityMulti once
+
+1. Leave **Multi-split · NActivityMulti** selected on the results page.
+   Save with **Download CSV**. The suggested filename ends in `_multi.csv`.
+2. In GnuCash, open **File → Import → Import Transactions from CSV**.
+   Choose that file. In **Import Preview** enable **Multi-split** before
+   assigning the columns. Select UTF-8, comma, **y-m-d**, one header line
+   skipped, no trailing or alternate lines skipped and decimal point for
+   numbers. Leave the base account empty.
+3. Match all 11 pickers to the header names, from left to right.
+
+   | Position | Picker | Position | Picker |
+   | --- | --- | --- | --- |
+   | 1 | Transaction ID | 7 | Amount |
+   | 2 | Date | 8 | Account |
+   | 3 | Description | 9 | Notes |
+   | 4 | Action | 10 | Memo |
+   | 5 | Value | 11 | Transaction Commodity |
+   | 6 | Price | | |
+
+4. Under **Load and Save Settings**, enter **NActivityMulti** and click
+   **Save**. Keep the old preset for previously saved single-line files.
+   Match the account paths, then check the number of transactions and any
+   proposed duplicate matches. A transaction includes all rows with the
+   same ID. Save the preset once and reuse it across all three sources.
+
+**Import each period once.** The ID groups adjacent rows within a file.
+It restarts in every export and does not check past imports. Keep rows
+together. Never sort the saved CSV, drop zero rows or import both layouts.
+Sorting the desktop preview does not change the export order.
+
+Each row contains one account split. Signed CAD **Value** sums to zero
+within the transaction. **Amount** gives units for a security and signed
+CAD for a currency account. Both sides have their own **Memo**. A Sun Life
+deposit and purchase keep separate IDs even if their descriptions match.
+The same applies to an RESP grant deposit and its purchase.
+
+### Older single-line files
+
+For an existing 12-column CSV beginning with **Date**, use **NActivityParser**.
+The desktop's **Single line** option still generates this layout. It keeps
+ETF cash and purchases separate, which can understate income in Advanced
+Portfolio. The following mapping applies only to this older layout.
+
+#### Update NActivityParser once
 
 1. In GnuCash, select **File → Import → Import Transactions from CSV**.
    Open a newly generated transaction file. On **Import Preview**, select
@@ -84,7 +128,7 @@ in position 8 and four extra review fields at the end. The old brokerage
 export used a different order. Updating a preset or regenerating a CSV
 does not update past transactions. Avoid importing an already accepted period.
 
-### Why these fields
+#### Why these fields
 
 GnuCash 5.18 has no **Symbol** or **Settlement Date** transaction picker.
 The Stock or Mutual Fund account identifies the security. A cash distribution
@@ -138,6 +182,37 @@ actual cash value because the per-unit rate is rounded. A negative
 The remaining cash stays in the portfolio. The CSV does not identify every
 component of a distribution. Review later return-of-capital adjustments separately.
 
+### Verify ETF income in Advanced Portfolio
+
+In the multi-split layout, a distribution and its reinvestment share one
+transaction. For example, a $60 payment with a $45 purchase records a
+−$60 income split, one ETF unit worth $45 and $15 in brokerage cash. A
+full reinvestment needs no cash split. A cash-only payment has a zero-unit,
+zero-value ETF split so GnuCash can identify the holding. Keep that split.
+No new accounts, fund prices or lots are required to link the income.
+
+Match by portfolio, ETF and activity date. Each reinvestment fill keeps its
+units and price. With multiple payouts and purchases on the same day, the
+app groups them in one transaction and preserves the individual income
+and purchase splits. The distribution description remains on the transaction.
+Notes also retain the reinvestment descriptions and settlement details.
+If overlapping files disagree on a payout, select the verified export alone.
+
+In **Reports → Assets & Liabilities → Advanced Portfolio → Options**, select
+one ETF account. Compare the day before the payout with the payout date.
+**Income** should rise by the gross payout, **Basis** by the amount reinvested
+and **Shares** by the units purchased. **Money In** should remain unchanged
+unless you also made a separate purchase. Check the cash remainder in the
+brokerage cash register. See the [GnuCash report guide](https://code.gnucash.org/website/docs/v5/C/gnucash-manual/report-classes.html).
+
+**Already imported the old file?** Keep the old buys and chequing transfers.
+For a cash-only payout, add a zero-unit, zero-value split for the ETF to the
+existing distribution. For a reinvested payout, the final transaction should
+contain gross income, the ETF purchase and only the cash remainder. The
+separate reinvestment must no longer be counted. Work on a backup first,
+preserve reconciled entries and verify balances before making any changes.
+Do not import a replacement period over the existing entries.
+
 The importer checks the account on each row, row count, quantities, costs
 and reinvestments. It excludes a whole file on unsupported activity, unknown
 symbols, currencies other than CAD or unexplained differences such as fees.
@@ -174,7 +249,7 @@ holdings, compare purchases or export closing prices.
    date in the selection is genuine, enable **Include verified single
    contributors** and process again. This leaves conflicts on hold.
    The command-line equivalent is `--include-unpaired`.
-6. **Download CSV** exports both transactions together for **NActivityParser**.
+6. **Download CSV** exports both transactions together for **NActivityMulti**.
    Exclude any contributions already entered in GnuCash, including those
    already credited to RRSP cash. **Save purchase prices** writes a separate
    price CSV with one reported price per included date. Use the price
@@ -302,13 +377,15 @@ Saving creates your private file. The example contains no personal account numbe
 ## Optional command line
 
 Supply individual files and explicit output paths. A command-line export stops
-if any file fails. You can still save the report to review errors.
+if any file fails. You can still save the report to review errors. Use
+`--multi-split` with `-o` for **NActivityMulti**. Omitting that flag keeps
+existing scripts on the 12-column **NActivityParser** layout.
 
 ```bash
 ./dist/rbc_parser --check statement.pdf
-./dist/rbc_parser --output transactions.csv --report balances.csv first.pdf second.pdf
-./dist/rbc_parser --output trades.csv --report review.csv activity.csv
-./dist/rbc_parser --sun-website --from-date 2026-01-01 -o rrsp.csv --report review.csv website.csv
+./dist/rbc_parser --multi-split -o transactions_multi.csv --report balances.csv first.pdf second.pdf
+./dist/rbc_parser --multi-split -o trades_multi.csv --report review.csv activity.csv
+./dist/rbc_parser --sun-website --from-date 2026-01-01 --multi-split -o rrsp_multi.csv --report review.csv website.csv
 ./dist/rbc_parser --sun-website --from-date 2026-01-01 --prices purchase-prices.csv website.csv
 ./dist/rbc_parser --sun-statements --report checks.csv --prices prices.csv prior-dec.pdf march.pdf activity.csv
 ```
@@ -352,8 +429,9 @@ event. The script has no history of earlier GnuCash imports.
 
 ## Check the CSV from RBC PDF statements before importing
 
-- `Account` and `Transfer Account` are the two sides
-  of each transaction. Purchases draw from `:Cash` and withdrawals return money there.
+- Each transaction has two account rows in the multi-split file, or
+  `Account` and `Transfer Account` on one row in the older file.
+  Purchases draw from `:Cash` and withdrawals return money there.
 - `Value` is dollars and `Price` is dollars per unit. `Amount` is units traded
   for funds. For `SavingsDeposit` and the cash leg of a grant, `Amount` equals
   the signed CAD value and `Price` is blank.

@@ -187,12 +187,24 @@ def read_activity(path, parents, etfs):
 def populate(batch, mappings, suffix, progress):
     parents, incomes, etfs = mappings
     seen = Counter()
+    payouts = {}
     changes = defaultdict(Decimal)
     for index, path in enumerate(batch.files, 1):
         if progress:
             progress(index, len(batch.files), path)
         try:
             records = read_activity(path, parents, etfs)
+            # Combining a partial copy of a payout with a corrected one can
+            # duplicate either the income or the purchase, even if both balance.
+            file_payouts = defaultdict(Counter)
+            for row in records:
+                if row.action in ("Distribution", "Reinvest"):
+                    file_payouts[row.number, row.date, row.symbol][row] += 1
+            for key, items in file_payouts.items():
+                if key in payouts and payouts[key] != items:
+                    raise ValueError(f"{key[1]} {key[2]} distribution or reinvestment differs "
+                                     "between exports. Select only the verified copy.")
+            payouts.update(file_payouts)
         except (OSError, ValueError) as error:
             batch.errors[path] = str(error)
             batch.checks.append({"Source CSV": path.name, "Status": "ERROR", "Details": str(error)})
@@ -220,6 +232,8 @@ def populate(batch, mappings, suffix, progress):
             batch.rows.append({
                 "Date": row.date, "Settlement Date": row.settlement,
                 "Description": f"RBC DI {row.symbol} {row.action} ({parent.rsplit(':', 1)[-1]})",
+                # Cash-only distributions also need their mapped holding for Advanced Portfolio.
+                "Security Account": security,
                 "Account": security if row.units else cash,
                 "Transfer Account": cash if row.units else incomes[row.number],
                 "Amount": row.units or row.cash, "Value": abs(row.cash),

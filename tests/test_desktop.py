@@ -99,6 +99,8 @@ class DesktopTests(unittest.TestCase):
         self.assertEqual(panel.batch.errors, {self.small: "Damaged PDF"})
         self.assertEqual(len(panel.batch.rows), 1)
         self.assertTrue(panel.download.get_sensitive())
+        self.assertEqual(panel.format_picker.get_active_id(), "multi")
+        panel.format_picker.set_active_id("single")
         with patch.object(panel, "message", return_value=False) as warning, \
              patch.object(ui.Gtk, "FileChooserDialog") as chooser:
             panel.download.clicked()
@@ -137,7 +139,12 @@ class DesktopTests(unittest.TestCase):
         tabs = next(w for w in page.get_children() if isinstance(w, ui.Gtk.Box)
                     and any(isinstance(t, ui.Gtk.Notebook) for t in w.get_children()))
         notebook = next(t for t in tabs.get_children() if isinstance(t, ui.Gtk.Notebook))
-        self.assertEqual(notebook.get_tab_label_text(notebook.get_nth_page(2)), "Return of capital (1)")
+        self.assertEqual(notebook.get_tab_label_text(notebook.get_nth_page(0)), "GnuCash splits (2)")
+        self.assertEqual(notebook.get_tab_label_text(notebook.get_nth_page(-1)), "Return of capital (1)")
+        self.panel.format_picker.set_active_id("single")
+        self.assertFalse(notebook.get_nth_page(0).get_visible())
+        self.panel.format_picker.set_active_id("multi")
+        self.assertTrue(notebook.get_nth_page(0).get_visible())
 
     def test_drop_files_and_save_separate_report(self):
         data = Mock()
@@ -189,7 +196,12 @@ class DesktopTests(unittest.TestCase):
             chooser.return_value.run.return_value = ui.Gtk.ResponseType.OK
             chooser.return_value.get_filename.return_value = str(export)
             self.panel.download.clicked()
-        self.assertEqual(len(export.read_text().splitlines()), 4)
+        with export.open() as stream:
+            rows = list(csv.DictReader(stream))
+        self.assertEqual(len(rows), 5)
+        self.assertEqual(len({row["Transaction ID"] for row in rows}), 2)
+        self.assertEqual([row["Value"] for row in rows[-3:]], ["20.55", "2.19", "-22.74"])
+        chooser.return_value.set_current_name.assert_called_once_with("rbc_direct_investing_multi.csv")
         self.panel.go_back()
         self.panel.view.get_selection().select_all()
         self.panel.remove_selected()
@@ -304,7 +316,8 @@ class DesktopTests(unittest.TestCase):
             chooser.return_value.get_filename.return_value = str(export)
             panel.download.clicked()
             with export.open() as stream:
-                self.assertEqual([r["Action"] for r in csv.DictReader(stream)], ["Deposit", "Buy"] * 2)
+                self.assertEqual([r["Action"] for r in csv.DictReader(stream)],
+                                 ["Deposit", "", "Buy", ""] * 2)
 
     def test_sun_life_settings_keep_the_website_accounts(self):
         editor = self.open_settings()
