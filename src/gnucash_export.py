@@ -22,6 +22,8 @@ def import_row(record):
     """Project each preview onto the same one-line GnuCash transaction format."""
     # PDF previews keep the original key and leave units blank on cash-only
     # entries. In GnuCash the Amount of a CAD account is its signed CAD value.
+    if "Interest Account" in record:
+        raise ValueError("Mortgage allocations require multi-split export.")
     transfer = record.get("Transfer Account") or record["Trancfer Account"]
     amount = record.get("Amount")
     if amount in ("", None):
@@ -89,7 +91,14 @@ def _transactions(records):
     if reinvestments.keys() - payouts.keys():
         raise ValueError("Reinvestment without a matching distribution in this portfolio.")
     for row in records:
-        if "Security Account" in row and row["Action"] != "Buy":
+        if "Interest Account" in row:
+            legs = [_primary(row)]
+            if row["Interest"]:
+                legs.append(_leg(row["Interest Account"], row["Interest"], "Mortgage interest"))
+            legs.append(_leg(row["Transfer Account"], -(row["Value"] + row["Interest"]),
+                             row["Transfer Memo"]))
+            yield row, row["Notes"], legs
+        elif "Security Account" in row and row["Action"] != "Buy":
             if row["Action"] == "Reinvest":
                 continue
             key = row["Date"], row["Account"], row["Security Account"], row["Symbol"]

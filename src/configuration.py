@@ -81,6 +81,30 @@ def check_path(value, field, title, row=None):
         raise InvalidSetting(field, f"Enter a valid {title} without empty account names.", row)
 
 
+MORTGAGE_DEFAULTS = {
+    "liability": "Liabilities:Loans:Mortgage Loan:RBC Mortgage",
+    "clearing": "Expenses:Mortgage Payments",
+    "interest": "Expenses:Interest:Mortgage Interest",
+}
+
+
+def mortgage_values(config):
+    return {key: config.get("mortgage", key, fallback=value).strip()
+            for key, value in MORTGAGE_DEFAULTS.items()}
+
+
+def check_mortgage(values):
+    for key, value in values.items():
+        field = "mortgage_" + key
+        check_path(value, field, "mortgage account")
+        parent = "Liabilities" if key == "liability" else "Expenses"
+        if not value.startswith(parent + ":"):
+            raise InvalidSetting(field, f"Choose an account under {parent} for mortgage {key}.")
+    clearing, interest = values["clearing"], values["interest"]
+    if (clearing == interest or clearing.startswith(interest + ":") or interest.startswith(clearing + ":")):
+        raise InvalidSetting("mortgage_interest", "Use separate accounts for withdrawals and interest.")
+
+
 def sun_values(config):
     return {key: config.get("sun_life", key, fallback="").strip() for key in SUN_FIELDS}
 
@@ -149,6 +173,8 @@ def write_settings(file, config, original):
     }
     if "sun_life" in config:
         pending["sun_life"] = sun_values(config)
+    if "mortgage" in config:
+        pending["mortgage"] = mortgage_values(config)
     section = None
     blank_lines = 0
 
@@ -207,6 +233,7 @@ class Settings:
         self.accounts = list(config["accounts"].items())
         self.broker_accounts, self.etfs = direct_rows(config)
         self.sun_life = sun_values(config)
+        self.mortgage = mortgage_values(config)
         self.cash_suffix = config.get("transfer_accounts", "cash_suffix", fallback="Cash")
         self.reinvest = config.get("transfer_accounts", "reinvest", fallback="Income:Dividends")
         self.interest = config.get("transfer_accounts", "interest", fallback=DEFAULT_INTEREST)
@@ -314,6 +341,12 @@ class Settings:
                 raise InvalidSetting("grant_account", "The grant income account cannot be the receiving cash account.")
 
         config = deepcopy(self.config)
+        mortgage = {key: value.strip() for key, value in self.mortgage.items()}
+        check_mortgage(mortgage)
+        if mortgage != MORTGAGE_DEFAULTS or "mortgage" in config:
+            if "mortgage" not in config:
+                config.add_section("mortgage")
+            config["mortgage"].update(mortgage)
         if any(sun.values()) or "sun_life" in config:
             if "sun_life" not in config:
                 config.add_section("sun_life")

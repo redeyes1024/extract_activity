@@ -189,12 +189,27 @@ below are relative to `Assets:Investments` and `Income:Investments` respectively
   price importer (Date, Amount). A discrepancy retained for review
   must still block the transaction file.
 
+### RBC mortgage
+
+- Select **RBC → Mortgage**. Keep this workflow separate from investment
+  imports. Read the three paths from the private `[mortgage]` section.
+  Preserve the spelling of the existing withdrawal expense in that file.
+- Chequing already records each regular or extra withdrawal. An allocation
+  credits that expense and debits the mortgage liability and interest expense.
+  An extra debits only the loan. Never post another bank movement or apply
+  principal to a separate credit line. Opening equity is a one-time setup.
+- Use actual recorded debits only. Validate annual and disclosure balances
+  and label estimated splits. Keep forecasts out of all transaction exports.
+  Hold provisional payments by default. Stop the whole export on conflicts.
+  Keep the starting date explicit because prior imports are unknown.
+
 ## Development and verification
 
 - `src/extract_rbc_activity.py` handles PDF extraction, batch processing and
   the CLI. `src/direct_investing.py` handles brokerage CSVs. `src/sun_life.py`
   handles Sun Life transactions. Keep each transaction source and input type
   in a separate batch. `src/sun_statements.py` handles statement comparisons.
+  `src/mortgage.py` combines mortgage PDFs and chequing CSVs for allocations.
   The GTK interface is in `src/desktop.py`.
   Settings live in `src/configuration.py` and `src/settings_page.py`.
 - Use one 11-column `NActivityMulti` preset for all transaction sources.
@@ -205,7 +220,8 @@ below are relative to `Assets:Investments` and `Income:Investments` respectively
   in Notes. Each holding's Amount is signed units and each cash Amount is
   signed CAD. Prices and review files remain separate.
 - Preserve the older 12-column `NActivityParser` format for single-line
-  exports across all sources. Export `Transfer Account` at position 8
+  investment exports. Mortgage adjustments always require multi-split.
+  Export `Transfer Account` at position 8
   even though the original PDF preview uses `Trancfer Account` internally.
   The last four fields are Notes, Memo, Transfer Memo and Transaction
   Commodity. `Amount` holds signed units or signed CAD for cash-only entries.

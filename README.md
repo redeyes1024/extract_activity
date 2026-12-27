@@ -1,7 +1,7 @@
 # Statement Extractor for GnuCash
 
-This desktop app converts RBC statements, Direct Investing activity and Sun Life
-website purchases into GnuCash CSVs. It also reconciles Sun Life statements
+This desktop app converts RBC investment statements, Direct Investing activity,
+mortgage payments and Sun Life website purchases into GnuCash CSVs. It also reconciles Sun Life statements
 and exports fund prices. Files stay local and results are saved on request.
 
 ## Use the desktop app
@@ -14,8 +14,9 @@ the executable. The launcher is installed for your user account only.
 On first use, open **Settings** in the upper right to add your accounts.
 
 1. The list starts empty. Choose **RBC** or **Sun Life** under **Source**.
-   For RBC, use **Add PDFs** for investment statements or **Add CSVs** for
-   Direct Investing. For Sun Life, choose **Website activity** (default)
+   Under **RBC → Investments**, use **Add PDFs** for investment statements or
+   **Add CSVs** for Direct Investing. Choose [**RBC → Mortgage**](#rbc-mortgage)
+   for mortgage PDFs and optional chequing CSVs. For Sun Life, choose **Website activity** (default)
    for CSV imports or **Statement reconciliation** for plan PDFs and
    optional website CSVs. You can also drop files onto the table.
    Remove all files to switch sources.
@@ -27,7 +28,8 @@ On first use, open **Settings** in the upper right to add your accounts.
    Files that fail validation appear above the tables with their error messages.
 3. Click **Download CSV** for transactions or **Save prices** in Sun Life
    statement review. Choose where to save the GnuCash import. If any
-   files failed, you can confirm a partial export of the successful files.
+   investment files failed, you can confirm a partial export of the successful files.
+   Mortgage allocations require the whole batch to pass.
    The button is disabled when there are no valid transactions.
 4. **Save report** saves the reconciliation checks separately. **Back** keeps
    the file list so you can change the selection and process it again.
@@ -38,13 +40,14 @@ to import.
 
 ## One GnuCash preset for all sources
 
-Use **NActivityMulti** for all new RBC PDF, RBC Direct Investing and Sun Life
-website transaction exports. Process each source separately. Prices use the
+Use **NActivityMulti** for all new investment and mortgage transaction
+exports. Process each source separately. Prices use the
 price importer. Account trees and reconciliation reports have their own formats.
 
 ### Set up NActivityMulti once
 
 1. Leave **Multi-split · NActivityMulti** selected on the results page.
+   Mortgage adjustments always use this format.
    Save with **Download CSV**. The suggested filename ends in `_multi.csv`.
 2. In GnuCash, open **File → Import → Import Transactions from CSV**.
    Choose that file. In **Import Preview** enable **Multi-split** before
@@ -66,7 +69,7 @@ price importer. Account trees and reconciliation reports have their own formats.
    **Save**. Keep the old preset for previously saved single-line files.
    Match the account paths, then check the number of transactions and any
    proposed duplicate matches. A transaction includes all rows with the
-   same ID. Save the preset once and reuse it across all three sources.
+   same ID. Save the preset once and reuse it across all sources.
 
 **Import each period once.** The ID groups adjacent rows within a file.
 It restarts in every export and does not check past imports. Keep rows
@@ -219,6 +222,62 @@ symbols, currencies other than CAD or unexplained differences such as fees.
 Sales, bonds and currency conversions need separate review. Identical rows
 in overlapping files are counted once per occurrence within the selected batch.
 
+## RBC mortgage
+
+This workflow allocates withdrawals already recorded in a dedicated expense
+account. It supports RBC English-language fixed-rate, accelerated biweekly CAD
+mortgages. Use one mortgage and one chequing account per batch.
+
+1. In GnuCash, create a CAD mortgage liability, separate from any credit line,
+   and a CAD mortgage interest expense. Record the opening principal once
+   against opening equity if you are starting partway through a loan. The app
+   shows the opening balance but never adds an opening transaction.
+2. Keep importing the bank statement as usual. Charge each regular and extra
+   withdrawal to the same dedicated expense account. In **Settings → Mortgage**
+   set the three matching paths. Skip this workflow for payments you already
+   split directly in GnuCash.
+3. Select **RBC → Mortgage**. Add the last RBC balance before the period and
+   later annual statements or mortgage change disclosures. PDFs alone give a
+   review. The latest disclosure can also show a regular-payment forecast
+   through the current term. Forecasts generate no transactions.
+4. Add the original RBC chequing CSVs covering the period since that balance.
+   The app reads CAD debits labelled `MORTGAGE PAYMENT`. Alternatively supply
+   a two-column `Date,Payment` CSV with ISO dates and positive CAD amounts,
+   one row per actual withdrawal. Keep any same-day extra on its own row.
+   Verify the withdrawal list against the register.
+5. Set **Allocate from** to the first unallocated date. Earlier payments may
+   be needed to calculate the opening but stay out of the export. Click
+   **Process**. Compare **Payments**, **RBC balances** and **GnuCash splits**.
+   Each payment date shows regular principal and extra principal separately.
+   The summary includes both. **Save report** is for review only.
+6. Use **Download CSV** and import once with **NActivityMulti**. Keep every
+   split together. For example, a recorded $500 withdrawal with $190 interest
+   credits the existing expense $500, reduces the loan by $310 and charges
+   $190 to interest. A separate $50 extra reduces the loan by another $50.
+   The original bank entry stays intact. Check the temporary expense clears
+   for that period and the loan agrees with RBC. Track the last imported date
+   yourself. The app has no access to your book or previous exports.
+
+### What the mortgage checks mean
+
+**Estimate** uses the outstanding principal and a 14-day rate of
+`(1 + annual_percent / 200) ^ (28 / 365) - 1`, rounded to cents per payment.
+An unchanged partial first year can be estimated backwards from December 31
+with the complete run of regular withdrawals through year-end. Verify the
+first and last payments yourself. An incomplete list can distort that opening.
+
+**Matched** means the calculated outstanding balance agrees with an RBC
+document. Individual interest amounts remain estimates. A rounding difference
+up to five cents per payment, capped at $1 per interval, is shown in the report
+and assigned to the last split of the interval. Larger differences, gaps,
+conflicting overlaps, unsupported payment patterns or a change of terms
+require review. Identical overlaps within a batch are counted once.
+
+**Provisional** payments have no later balance in the selected period. Leave
+**Include provisional payments** off to wait for a later PDF. If you include
+them, check the new balance later and correct any difference separately.
+Never import the same payments again.
+
 ## Sun Life group RRSP
 
 Choose **Sun Life** under **Source**. The task beside it defaults to
@@ -308,6 +367,7 @@ prices separate from purchase prices and transaction imports.
 | **PDF accounts** | Add, edit or remove an RBC account number and its full GnuCash parent path, such as `Assets:Investments:TFSA`. Use **Show account numbers** to reveal the digits. |
 | **Direct Investing** | Map each brokerage number to its portfolio and ETF income accounts. |
 | **CAD ETFs** | Set the relative GnuCash path for each Canadian-dollar ETF symbol. |
+| **Mortgage** | Set the loan liability, existing withdrawal expense and separate mortgage interest expense. |
 | **Sun Life** | Statement reconciliation needs the exact plan fund name. Website imports also need the cash, member income, employer income and mutual fund account paths. Leave all five blank to disable this source. |
 | **Transaction actions** | Add or edit an RBC activity label and choose **Buy**, **Reinvest** or **Withdraw**. Equivalent labels such as `IncomeReinvested` and `Income Reinvested` share a dropdown. |
 | **Transfers** | Set the cash subaccount name and separate income accounts for fund distributions and savings interest. |
@@ -379,12 +439,16 @@ Saving creates your private file. The example contains no personal account numbe
 Supply individual files and explicit output paths. A command-line export stops
 if any file fails. You can still save the report to review errors. Use
 `--multi-split` with `-o` for **NActivityMulti**. Omitting that flag keeps
-existing scripts on the 12-column **NActivityParser** layout.
+existing investment scripts on the 12-column **NActivityParser** layout.
+Mortgage exports always use **NActivityMulti**. A mortgage CSV requires
+`--from-date`. Only use `--include-provisional` after reviewing unconfirmed splits.
 
 ```bash
 ./dist/rbc_parser --check statement.pdf
 ./dist/rbc_parser --multi-split -o transactions_multi.csv --report balances.csv first.pdf second.pdf
 ./dist/rbc_parser --multi-split -o trades_multi.csv --report review.csv activity.csv
+./dist/rbc_parser --mortgage --report review.csv annual.pdf disclosure.pdf
+./dist/rbc_parser --mortgage --from-date 2026-01-01 -o mortgage_multi.csv prior-year.pdf disclosure.pdf chequing.csv
 ./dist/rbc_parser --sun-website --from-date 2026-01-01 --multi-split -o rrsp_multi.csv --report review.csv website.csv
 ./dist/rbc_parser --sun-website --from-date 2026-01-01 --prices purchase-prices.csv website.csv
 ./dist/rbc_parser --sun-statements --report checks.csv --prices prices.csv prior-dec.pdf march.pdf activity.csv

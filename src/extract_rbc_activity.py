@@ -1,4 +1,4 @@
-"""Convert RBC or Sun Life investment activity to a GnuCash CSV."""
+"""Convert RBC investments, mortgage payments or Sun Life activity to a GnuCash CSV."""
 
 import argparse
 import csv
@@ -17,16 +17,18 @@ import pdfplumber
 if __package__:
     from . import direct_investing as direct
     from .gnucash_export import COLUMNS, SPLIT_COLUMNS, import_row, split_rows
+    from . import mortgage as loan
     from . import sun_life as sun
     from . import sun_statements
-    from .configuration import direct_mappings, direct_rows, sun_values
+    from .configuration import check_mortgage, direct_mappings, direct_rows, mortgage_values, sun_values
     from .configuration import DEFAULT_INTEREST, GRANTS, Settings, grant_accounts, load_config, normalized
 else:
     import direct_investing as direct
     from gnucash_export import COLUMNS, SPLIT_COLUMNS, import_row, split_rows
+    import mortgage as loan
     import sun_life as sun
     import sun_statements
-    from configuration import direct_mappings, direct_rows, sun_values
+    from configuration import check_mortgage, direct_mappings, direct_rows, mortgage_values, sun_values
     from configuration import DEFAULT_INTEREST, GRANTS, Settings, grant_accounts, load_config, normalized
 
 
@@ -47,7 +49,7 @@ PROJECT_ROOT, CONFIG_PATH = project_paths()
 
 
 def apply_config(config):
-    global DIRECT_ROWS, SUN_SETTINGS
+    global DIRECT_ROWS, SUN_SETTINGS, MORTGAGE_SETTINGS
     global ACCOUNT_MAP, ACTION_MAP, REINVEST_TRANSFER_ACCOUNT, CASH_SUFFIX, RESP_GRANT
     global FUND_GRANTS, GRANT_ACCOUNTS, CONFIG_ERROR, INTEREST_TRANSFER_ACCOUNT
     # Resolve the whole configuration before replacing the active mappings.
@@ -61,6 +63,7 @@ def apply_config(config):
     )
     DIRECT_ROWS = direct_rows(config)
     SUN_SETTINGS = sun_values(config)
+    MORTGAGE_SETTINGS = mortgage_values(config)
     CONFIG_ERROR = ""
 
 
@@ -498,6 +501,8 @@ class Batch:
     brokerage: bool = False
     excluded: list[dict] = field(default_factory=list)
     sun_life: str = ""
+    mortgage: bool = False
+    mortgage_summary: str = ""
     prices: list[dict] = field(default_factory=list)
 
     def sun_summary(self):
@@ -540,7 +545,16 @@ class Batch:
             raise ValueError("Multi-split applies only to transaction exports.")
         if path.suffix.lower() != ".csv" or any(path.resolve() == f.resolve() for f in self.files):
             raise ValueError("Choose a CSV file separate from your input files.")
-        if self.sun_life == "statements":
+        if self.mortgage:
+            if prices:
+                raise ValueError("Mortgage reports do not export prices.")
+            if report:
+                write_csv(path, loan.REPORT_COLUMNS, self.checks)
+            elif self.errors or not self.rows:
+                raise ValueError("No validated mortgage allocations to export.")
+            else:
+                write_csv(path, SPLIT_COLUMNS, self.splits())
+        elif self.sun_life == "statements":
             if report == prices:
                 raise ValueError("Choose a statement report or a price CSV. Statements never export trades.")
             if report:
@@ -571,11 +585,22 @@ class Batch:
 
 
 def process_files(paths, progress=None, *, website=False, statements=False, from_date=None,
-                  include_unpaired=False):
+                  include_unpaired=False, mortgage=False, provisional=False):
     """Use the appropriate source-specific validation and report for each batch."""
     files = sorted({Path(path).absolute() for path in paths},
                    key=lambda path: (path.name, str(path)))
     batch = Batch(files)
+    if mortgage:
+        if website or statements or include_unpaired:
+            raise ValueError("Process mortgage and Sun Life files separately.")
+        if CONFIG_ERROR:
+            raise ValueError(CONFIG_ERROR)
+        check_mortgage(MORTGAGE_SETTINGS)
+        batch.mortgage = True
+        loan.populate(batch, MORTGAGE_SETTINGS, from_date, provisional, progress)
+        return batch
+    if provisional:
+        raise ValueError("Provisional payments apply only to mortgages.")
     if website and statements:
         raise ValueError("Choose either Sun Life website activity or statement reconciliation.")
     if (from_date or include_unpaired) and not website:
@@ -662,6 +687,10 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("files", type=Path, nargs="*", help="PDFs or CSVs, or omit for the desktop app")
     source = parser.add_mutually_exclusive_group()
+    source.add_argument("--mortgage", action="store_true",
+                        help="Review RBC mortgage PDFs and allocate existing chequing withdrawals (multi-split)")
+    parser.add_argument("--include-provisional", action="store_true",
+                        help="Include actual payments without a subsequent RBC mortgage balance")
     source.add_argument("--sun-website", action="store_true",
                         help="Sun Life website CSVs for new contributions and fund purchases")
     parser.add_argument("--include-unpaired", action="store_true",
@@ -669,7 +698,7 @@ def main(argv=None):
     source.add_argument("--sun-statements", action="store_true",
                         help="Reconcile Sun Life plan PDFs with optional website activity CSVs")
     parser.add_argument("--from-date", metavar="YYYY-MM-DD",
-                        help="Include Sun Life purchases on or after this date")
+                        help="First Sun Life purchase or mortgage payment to include (required for mortgage CSVs)")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--install-launcher", action="store_true",
                       help="Add Statement Extractor to your Linux applications menu")
@@ -680,10 +709,12 @@ def main(argv=None):
     parser.add_argument("--multi-split", action="store_true",
                         help="Write a multi-split transaction CSV for Advanced Portfolio with -o")
     args = parser.parse_args(argv)
+    if args.include_provisional and not args.mortgage:
+        parser.error("--include-provisional requires --mortgage")
     if args.multi_split and not args.output:
         parser.error("--multi-split requires a transaction output file (-o)")
     if args.install_launcher:
-        if (args.files or args.report or args.sun_statements or args.from_date
+        if (args.files or args.report or args.mortgage or args.sun_statements or args.from_date
                 or args.sun_website or args.include_unpaired):
             parser.error("Run --install-launcher without statements or a report.")
         from gi.repository import GLib
@@ -697,7 +728,7 @@ def main(argv=None):
             parser.error(str(exc))
         return 0
     if not args.files:
-        if (args.check or args.output or args.report or args.sun_statements
+        if (args.check or args.output or args.report or args.mortgage or args.sun_statements
                 or args.prices or args.from_date or args.sun_website or args.include_unpaired):
             parser.error("Select PDFs or CSVs for command-line processing")
         if __package__:
@@ -715,12 +746,13 @@ def main(argv=None):
     destination = args.output or args.prices
     if destination and args.report and destination.resolve() == args.report.resolve():
         parser.error("Choose different files for the export and report")
-    if args.from_date is not None and (not args.sun_website or not args.from_date):
-        parser.error("--from-date requires --sun-website and a purchase date (YYYY-MM-DD)")
+    if args.from_date is not None and (not (args.sun_website or args.mortgage) or not args.from_date):
+        parser.error("--from-date requires --sun-website or --mortgage and a date (YYYY-MM-DD)")
     try:
         batch = process_files(args.files, from_date=args.from_date,
                               statements=args.sun_statements, website=args.sun_website,
-                              include_unpaired=args.include_unpaired)
+                              include_unpaired=args.include_unpaired, mortgage=args.mortgage,
+                              provisional=args.include_provisional)
         if args.report:
             batch.save(args.report, report=True)
         if args.sun_statements:
@@ -743,7 +775,13 @@ def main(argv=None):
                 print(f"{path}: {error}", file=sys.stderr)
             print("Validation failed. No import CSV written.", file=sys.stderr)
             return 1
-        if batch.sun_life:
+        if batch.mortgage:
+            print(batch.mortgage_summary)
+            if batch.rows:
+                print(f"Estimated splits. Verify withdrawals already in {MORTGAGE_SETTINGS['clearing']} "
+                      "and exclude any previously allocated payments.")
+                args.multi_split = True
+        elif batch.sun_life:
             print(batch.sun_summary())
             print("Deposits and purchases use Sun Life posting dates. Exclude previously recorded contributions.")
             for check in batch.checks:
@@ -774,6 +812,8 @@ def main(argv=None):
             print(f"Saved transactions to {args.output}")
         elif not batch.rows:
             print("No transactions to export. No import CSV written.")
+            if batch.mortgage and args.output:
+                return 1
     except (OSError, ValueError, csv.Error) as exc:
         print(f"Could not save CSV: {exc}", file=sys.stderr)
         return 1

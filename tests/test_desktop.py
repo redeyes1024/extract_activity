@@ -121,6 +121,45 @@ class DesktopTests(unittest.TestCase):
         self.assertIsNone(panel.batch)
         self.assertIsNone(panel.pages.get_child_by_name("results"))
 
+    def test_mortgage_workflow_requires_pdf_date_and_confirmed_allocations(self):
+        from tests.test_mortgage import ACCOUNTS, CSV, FIRST, SECOND
+        panel = self.panel
+        panel.rbc_task.set_active_id("mortgage")
+        panel.multi_split = False
+        csv_path = self.root / "checking.csv"
+        csv_path.write_text(CSV)
+        panel.add_files([csv_path])
+        self.assertFalse(panel.process_button.get_sensitive())
+        self.assertTrue(panel.mortgage_range.get_visible())
+        self.assertTrue(panel.add_button.get_sensitive())
+        self.assertFalse(panel.rbc_task.get_sensitive())
+        panel.add_files([self.small])
+        self.assertFalse(panel.process_button.get_sensitive())
+        panel.mortgage_start.set_text("2025-01-03")
+        panel.provisional.set_active(True)
+        with patch.object(app.loan, "read_pdf", side_effect={self.small: FIRST, self.large: SECOND}.__getitem__), \
+             patch.object(app, "MORTGAGE_SETTINGS", ACCOUNTS):
+            self.process(self.large)
+        self.assertTrue(panel.batch.mortgage)
+        self.assertFalse(panel.provisional.get_active())
+        self.assertEqual(len(panel.batch.rows), 2)
+        self.assertTrue(panel.download.get_sensitive())
+        with patch.object(panel, "message", return_value=False), \
+             patch.object(ui.Gtk, "FileChooserDialog") as chooser:
+            panel.download.clicked()
+            chooser.assert_not_called()
+        with patch.object(panel, "message", return_value=True), \
+             patch.object(ui.Gtk, "FileChooserDialog") as chooser:
+            chooser.return_value.run.return_value = ui.Gtk.ResponseType.OK
+            chooser.return_value.get_filename.return_value = str(self.root / "allocations.csv")
+            panel.download.clicked()
+        with (self.root / "allocations.csv").open() as f:
+            self.assertEqual(next(csv.reader(f)), app.SPLIT_COLUMNS)
+        panel.go_back()
+        panel.open_settings()
+        editor = panel.pages.get_child_by_name("settings")
+        self.assertEqual(set(editor.mortgage), set(ACCOUNTS))
+
     def test_all_failed_disables_download_and_back_allows_retry(self):
         with patch.object(app, "read_statement", side_effect=ValueError("Missing account")):
             self.process(self.large)

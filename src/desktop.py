@@ -94,7 +94,21 @@ BUY_COMPARISON = [
     ("Employer target", "Plan employer", 155), ("Employer buys", "CSV employer", 153),
     ("Employer buy diff", "Difference", 122), ("Details", "Details", 600),
 ]
+MORTGAGE_PAYMENTS = [
+    ("Date", "Date", 120), ("Status", "Status", 124), ("Payment", "Regular", 105),
+    ("Principal", "Principal", 104), ("Interest", "Interest", 100), ("Extra", "Extra principal", 142),
+    ("Balance", "Remaining", 125), ("Opening", "Opening", 115), ("Difference", "Rounding", 108),
+    ("Details", "Details", 530),
+]
+MORTGAGE_BALANCES = [
+    ("Date", "Date", 120), ("Status", "Document", 120), ("Balance", "Principal owed", 145),
+    ("Rate", "Rate %", 90), ("Payment", "Regular", 105), ("Next due", "Next due", 120),
+    ("Maturity", "Renewal", 125), ("Opening", "Year opening", 130),
+    ("Principal", "Year principal", 135), ("Extra", "Incl. extras", 115),
+    ("Interest", "Year interest", 130), ("Source", "File", 340), ("Details", "Details", 450),
+]
 NUMERIC = {
+    "Payment", "Principal", "Interest", "Extra", "Balance", "Rate",
     "Value", "Price", "Amount", "Units", "Units you own (post)", "Total value ($)",
     "Opening", "Change", "Calculated closing", "Statement closing", "Difference",
     "Transactions", "Duplicates skipped", "Member", "Employer",
@@ -240,6 +254,12 @@ class Extractor(Gtk.Box):
         self.source.append("sun", "Sun Life")
         self.source.set_active_id("rbc")
         self.source.get_accessible().set_name("Source")
+        self.rbc_task = Gtk.ComboBoxText()
+        self.rbc_task.append("rbc", "Investments")
+        self.rbc_task.append("mortgage", "Mortgage")
+        self.rbc_task.set_active_id("rbc")
+        self.rbc_task.get_accessible().set_name("RBC task")
+        self.rbc_task.connect("changed", self.change_source)
         self.sun_task = Gtk.ComboBoxText()
         self.sun_task.append("website", "Website activity")
         self.sun_task.append("statements", "Statement reconciliation")
@@ -255,16 +275,24 @@ class Extractor(Gtk.Box):
         self.from_date.connect("changed", lambda _: self.include_unpaired.set_active(False))
         self.range_box = line(label("Purchases from", "field-title"), self.from_date,
                               self.include_unpaired, gap=14)
+        self.mortgage_start = Gtk.Entry(placeholder_text="YYYY-MM-DD", width_chars=12)
+        self.mortgage_start.get_accessible().set_name("First date to allocate")
+        self.provisional = Gtk.CheckButton(label="Include provisional payments")
+        self.provisional.set_tooltip_text("Include recorded withdrawals after the last RBC balance. "
+                                          "You may need a later interest correction.")
+        self.mortgage_start.connect("changed", self.change_mortgage_date)
+        self.mortgage_range = line(label("Allocate from", "field-title"), self.mortgage_start,
+                                   self.provisional, gap=14)
         self.source_hint = label("", "subtitle")
         self.source_hint.set_line_wrap(True)
         self.source_hint.set_hexpand(True)
-        source_bar = line(label("Source", "field-title"), self.source, self.sun_task,
+        source_bar = line(label("Source", "field-title"), self.source, self.rbc_task, self.sun_task,
                           self.source_hint, gap=14)
         self.add_button = button("Add PDFs", "list-add-symbolic", self.browse, "primary")
         self.add_csv = button("Add CSVs", "list-add-symbolic", lambda: self.browse(True), "primary")
         self.remove_button = button("Remove", "edit-delete-symbolic", self.remove_selected)
         self.remove_button.set_tooltip_text("Remove selected files from this list (Delete)")
-        heading = page_heading("Investment activity", "Choose a source, then add your files.",
+        heading = page_heading("Activity files", "Choose a source, then add your files.",
                                self.remove_button, self.add_button, self.add_csv)
         # Use the original byte count for sorting and keep the path separate from the name.
         self.files = Gtk.ListStore(str, GObject.TYPE_UINT64, str, str, str, str)
@@ -303,17 +331,25 @@ class Extractor(Gtk.Box):
         self.process_button = button("Process", "go-next-symbolic", self.start,
                                      "primary", "next", trailing=True)
         footer = line(self.spinner, self.summary, self.process_button)
-        return style(line(heading, source_bar, self.range_box, style(line(panel), "panel"),
+        return style(line(heading, source_bar, self.range_box, self.mortgage_range,
+                          style(line(panel), "panel"),
                           footer, vertical=True, gap=18), "body")
 
     @property
     def mode(self):
-        return self.sun_task.get_active_id() if self.source.get_active_id() == "sun" else "rbc"
+        task = self.sun_task if self.source.get_active_id() == "sun" else self.rbc_task
+        return task.get_active_id()
+
+    def change_mortgage_date(self, widget):
+        self.provisional.set_active(False)
+        self.update_selection()
 
     def change_source(self, widget):
         if widget is self.source:
             self.sun_task.set_active_id("website")
+            self.rbc_task.set_active_id("rbc")
         self.include_unpaired.set_active(False)
+        self.provisional.set_active(False)
         self.update_selection()
 
     def update_selection(self):
@@ -323,7 +359,15 @@ class Extractor(Gtk.Box):
         website = self.mode == "website"
         review = self.mode == "statements"
         has_pdf = any(Path(row[2]).suffix.lower() == ".pdf" for row in self.files)
-        self.process_button.set_sensitive(not self.busy and bool(count) and (not review or has_pdf))
+        mortgage = self.mode == "mortgage"
+        allocating = mortgage and any(Path(row[2]).suffix.lower() == ".csv" for row in self.files)
+        self.rbc_task.set_visible(not (website or review))
+        self.rbc_task.set_sensitive(not self.busy and not count)
+        self.mortgage_range.set_visible(allocating)
+        self.mortgage_range.set_sensitive(not self.busy)
+        needs_date = allocating and not self.mortgage_start.get_text().strip()
+        self.process_button.set_sensitive(not self.busy and bool(count) and not needs_date
+                                          and (not (review or mortgage) or has_pdf))
         self.source.set_sensitive(not self.busy and not count)
         self.source.set_tooltip_text("Remove all files to switch sources." if count else None)
         self.sun_task.set_visible(website or review)
@@ -333,7 +377,13 @@ class Extractor(Gtk.Box):
         self.range_box.set_sensitive(not self.busy)
         if not count:
             self.from_date.set_text("")
-        if website:
+            if self.mortgage_start.get_text():
+                self.mortgage_start.set_text("")
+        if mortgage:
+            hint = "Review mortgage PDFs. Add chequing CSVs to split recorded payments."
+            drop = "Drop RBC mortgage PDFs and optional chequing CSVs here"
+            csv_hint = "RBC chequing export or a Date,Payment list"
+        elif website:
             hint = "Each contribution creates a cash deposit and a fund purchase."
             drop = "Drop Sun Life website CSVs here"
             csv_hint = "Original website copy or cleaned Sun Life activity"
@@ -348,9 +398,10 @@ class Extractor(Gtk.Box):
         self.drop_hint.set_text(drop)
         self.source_hint.set_text(hint)
         self.add_button.set_visible(not website)
-        self.add_button.set_sensitive(not self.busy and not website and (review or not count or has_pdf))
-        self.add_button.set_tooltip_text("Sun Life plan statements" if review else "RBC investment statements")
-        self.add_csv.set_sensitive(not self.busy and (review or not has_pdf))
+        self.add_button.set_sensitive(not self.busy and not website and (review or mortgage or not count or has_pdf))
+        self.add_button.set_tooltip_text("RBC mortgage documents" if mortgage else
+                                         "Sun Life plan statements" if review else "RBC investment statements")
+        self.add_csv.set_sensitive(not self.busy and (review or mortgage or not has_pdf))
         self.add_csv.set_tooltip_text(csv_hint)
         self.settings_button.set_sensitive(not self.busy)
         self.empty.set_visible(not count)
@@ -358,12 +409,18 @@ class Extractor(Gtk.Box):
         if not self.busy:
             total = size_text(sum(row[1] for row in self.files))
             summary = f"{count} {'file' if count == 1 else 'files'}  ·  {total}"
-            if count and review and not has_pdf:
+            if mortgage and count and not has_pdf:
+                summary += "  ·  Add a mortgage PDF"
+            elif needs_date:
+                summary += "  ·  Enter the first date to allocate"
+            elif count and review and not has_pdf:
                 summary += "  ·  Add a plan PDF to reconcile"
             self.summary.set_text(summary if count else "No files added")
 
     def browse(self, csv_file=False):
-        if self.mode == "website":
+        if self.mode == "mortgage":
+            title = "Add chequing withdrawals" if csv_file else "Add RBC mortgage documents"
+        elif self.mode == "website":
             title = "Add Sun Life website activity"
         elif self.mode == "statements":
             title = "Compare Sun Life activity" if csv_file else "Add Sun Life plan statements"
@@ -402,7 +459,7 @@ class Extractor(Gtk.Box):
                     raise ValueError("Choose a Sun Life website activity CSV.")
                 if path.suffix.lower() not in (".pdf", ".csv") or not path.is_file():
                     raise ValueError("Choose a local PDF or activity CSV.")
-                if (self.mode != "statements" and len(self.files)
+                if (self.mode not in ("statements", "mortgage") and len(self.files)
                         and Path(self.files[0][2]).suffix.lower() != path.suffix.lower()):
                     raise ValueError("Process PDFs and CSVs separately.")
                 size = path.stat().st_size
@@ -412,6 +469,7 @@ class Extractor(Gtk.Box):
             self.files.append([path.name, size, str(path), size_text(size), path.name.casefold(),
                                GLib.markup_escape_text(str(path))])
             self.include_unpaired.set_active(False)
+            self.provisional.set_active(False)
             known.add(str(path))
         self.update_selection()
         if errors:
@@ -430,6 +488,7 @@ class Extractor(Gtk.Box):
         for index in reversed(selected):
             store.remove(store.get_iter(index))
         self.include_unpaired.set_active(False)
+        self.provisional.set_active(False)
         self.update_selection()
 
     def start(self):
@@ -437,7 +496,11 @@ class Extractor(Gtk.Box):
             return
         paths = [Path(row[2]) for row in self.files]
         options = {}
-        if self.mode == "statements":
+        if self.mode == "mortgage":
+            options["mortgage"] = True
+            options["from_date"] = self.mortgage_start.get_text().strip() or None
+            options["provisional"] = self.provisional.get_active()
+        elif self.mode == "statements":
             options["statements"] = True
         elif self.mode == "website":
             options["website"] = True
@@ -496,7 +559,10 @@ class Extractor(Gtk.Box):
             summary += f"  ·  {excluded} {'contribution' if excluded == 1 else 'contributions'} excluded"
         title = "Direct Investing" if batch.brokerage else "Processing results"
         review = batch.sun_life == "statements"
-        if review:
+        if batch.mortgage:
+            title = "RBC mortgage"
+            summary += f"  ·  {len(batch.rows)} withdrawals to allocate"
+        elif review:
             title = "Sun Life statements"
             attention = sum(r["Status"] == "Review" for r in batch.checks)
             summary = (f"{len(batch.prices)} closing prices  ·  {attention} to review"
@@ -519,7 +585,30 @@ class Extractor(Gtk.Box):
             ("Transactions", batch.rows, TRANSACTIONS, "No transactions to download."),
             ("Reconciliation", batch.checks, BALANCES, "No balances found."),
         ]
-        if review:
+        if batch.mortgage:
+            payments = [r for r in batch.checks if r["Status"] in ("Estimate", "Matched", "Provisional")]
+            balances = [r for r in batch.checks if r["Status"] in ("Annual", "Disclosure")]
+            projections = [r for r in batch.checks if r["Status"] == "Forecast"]
+            pages = [("RBC balances", sorted(balances, key=lambda r: r["Date"]), MORTGAGE_BALANCES,
+                      "No valid mortgage documents.")]
+            if payments:
+                pages.insert(0, ("Payments", payments, MORTGAGE_PAYMENTS, ""))
+            if batch.rows:
+                pages.append(("GnuCash splits", batch.splits(), SPLITS, ""))
+            if projections:
+                pages.append(("Forecast", projections, MORTGAGE_PAYMENTS, ""))
+            note = batch.mortgage_summary
+            if payments:
+                note += "\nSplits are estimates. Matched dates agree with an RBC balance. "
+                if batch.rows:
+                    note += "Use NActivityMulti only for withdrawals already in " + batch.rows[0]["Transfer Account"] + "."
+            if projections:
+                note += " Forecast excludes extra payments and is never imported."
+            info = label(note.strip(), "muted")
+            info.set_line_wrap(True)
+            info.set_max_width_chars(105)
+            body.add(info)
+        elif review:
             periods = [r for r in batch.checks if "Price" in r]
             notices = [r for r in batch.checks if r.get("Details")]
             pages = [
@@ -556,7 +645,7 @@ class Extractor(Gtk.Box):
                          "and verify the date range against previous imports.", "muted")
             note.set_line_wrap(True)
             body.add(note)
-        if not review and batch.rows:
+        if not review and not batch.mortgage and batch.rows:
             self.format_picker = Gtk.ComboBoxText()
             self.format_picker.get_accessible().set_name("GnuCash CSV format")
             self.format_picker.append("multi", "Multi-split · NActivityMulti")
@@ -667,7 +756,16 @@ class Extractor(Gtk.Box):
 
     def save(self, report=False, prices=False):
         prices = prices or (not report and self.batch.sun_life == "statements")
-        multi_split = self.multi_split and not report and not prices
+        multi_split = (self.multi_split or self.batch.mortgage) and not report and not prices
+        if self.batch.mortgage and not report:
+            if not self.batch.rows or not self.message(
+                "Are these withdrawals already recorded?",
+                f"Check that each payment is in {self.batch.rows[0]['Transfer Account']} and has not "
+                "already been allocated. The CSV reclassifies those payments without touching chequing. "
+                "Use the NActivityMulti preset.",
+                "Save adjustments",
+            ):
+                return
         if not report and not prices and self.batch.sun_life == "website":
             if not self.message(
                 "Are these contributions new?",
@@ -700,7 +798,9 @@ class Extractor(Gtk.Box):
         dialog.add_buttons("Cancel", Gtk.ResponseType.CANCEL, "Save", Gtk.ResponseType.OK)
         dialog.set_default_response(Gtk.ResponseType.OK)
         name = "rbc_direct_investing" if self.batch.brokerage else "rbc_activity_extract"
-        if self.batch.sun_life:
+        if self.batch.mortgage:
+            name = "rbc_mortgage"
+        elif self.batch.sun_life:
             name = "sun_life_" + self.batch.sun_life
         if prices:
             name = "sun_life_purchase_prices" if self.batch.sun_life == "website" else "sun_life_prices"

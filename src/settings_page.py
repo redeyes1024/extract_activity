@@ -188,6 +188,7 @@ class SettingsPage(Gtk.Box):
         self.tabs.append_page(self.broker_accounts, Gtk.Label(label="Direct Investing"))
         self.tabs.append_page(self.etfs, Gtk.Label(label="CAD ETFs"))
         self.tabs.append_page(self.sun_fields(), Gtk.Label(label="Sun Life"))
+        self.tabs.append_page(self.mortgage_fields(), Gtk.Label(label="Mortgage"))
         self.tabs.set_sensitive(not draft.load_failed)
         self.save_button.set_sensitive(not draft.load_failed)
         self.tabs.show_all()
@@ -325,8 +326,28 @@ class SettingsPage(Gtk.Box):
             form.attach(field, 1, row, 1, 1)
         return scroller(form)
 
+    def mortgage_fields(self):
+        form = style(Gtk.Grid(row_spacing=12, column_spacing=20, valign=Gtk.Align.START),
+                     "settings-tab")
+        hint = label("Choose the expense account already used for chequing withdrawals. "
+                     "Each adjustment credits that account and debits mortgage principal and interest.", "muted")
+        hint.set_line_wrap(True)
+        hint.set_max_width_chars(75)
+        form.attach(hint, 0, 0, 2, 1)
+        self.mortgage = {}
+        for row, (key, title) in enumerate((("liability", "Mortgage liability"),
+                                            ("clearing", "Existing withdrawals"),
+                                            ("interest", "Interest expense")), 1):
+            field = self.mortgage[key] = entry(self.draft.mortgage[key], "Full GnuCash account path", title)
+            form.attach(label(title, "field-title"), 0, row, 1, 1)
+            form.attach(field, 1, row, 1, 1)
+        return scroller(form)
+
     def focus_error(self, error):
-        if error.field in self.sun_life:
+        if error.field.startswith("mortgage_"):
+            self.tabs.set_current_page(7)
+            widget = self.mortgage[error.field.removeprefix("mortgage_")]
+        elif error.field in self.sun_life:
             self.tabs.set_current_page(6)
             widget = self.sun_life[error.field]
         elif error.field.startswith(("broker_", "etf_")):
@@ -355,6 +376,7 @@ class SettingsPage(Gtk.Box):
             "accounts": self.accounts.values(),
             "broker_accounts": self.broker_accounts.values(),
             "etfs": self.etfs.values(),
+            "mortgage": {key: field.get_text() for key, field in self.mortgage.items()},
             "sun_life": {key: field.get_text() for key, field in self.sun_life.items()},
             "actions": self.actions.values(),
             "cash_suffix": self.cash_suffix.get_text(),
