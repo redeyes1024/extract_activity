@@ -12,10 +12,12 @@ gi.require_version("GdkPixbuf", "2.0")
 from gi.repository import Gdk, GdkPixbuf, GLib, GObject, Gtk, Pango
 
 if __package__:
+    from .performance_view import PerformanceView
     from .launcher import APP_ID, APP_NAME, ICON, WINDOW_CLASS
     from .settings_page import SettingsPage
     from .widgets import button, label, line, page_heading, style
 else:
+    from performance_view import PerformanceView
     from launcher import APP_ID, APP_NAME, ICON, WINDOW_CLASS
     from settings_page import SettingsPage
     from widgets import button, label, line, page_heading, style
@@ -115,7 +117,8 @@ NUMERIC = {
     "Closing CAD", "Opening CAD", "Gain YTD", "Contributions", "Member YTD", "Employer YTD",
     "Voluntary YTD", "Units added", "Units bought", "Unit diff",
     "Member target", "Employer target", "Member buys", "Employer buys", "Member buy diff",
-    "Employer buy diff",
+    "Employer buy diff", "Cash flow", "Closing", "Growth", "Personal", "Grants",
+    "Transfers in", "Withdrawals", "Reinvested", "Other inflows", "XIRR %",
 }
 
 
@@ -257,12 +260,14 @@ class Extractor(Gtk.Box):
         self.rbc_task = Gtk.ComboBoxText()
         self.rbc_task.append("rbc", "Investments")
         self.rbc_task.append("mortgage", "Mortgage")
+        self.rbc_task.append("rbc-performance", "Performance")
         self.rbc_task.set_active_id("rbc")
         self.rbc_task.get_accessible().set_name("RBC task")
         self.rbc_task.connect("changed", self.change_source)
         self.sun_task = Gtk.ComboBoxText()
         self.sun_task.append("website", "Website activity")
         self.sun_task.append("statements", "Statement reconciliation")
+        self.sun_task.append("sun-performance", "Performance")
         self.sun_task.set_active_id("website")
         self.sun_task.get_accessible().set_name("Sun Life task")
         self.source.connect("changed", self.change_source)
@@ -357,7 +362,8 @@ class Extractor(Gtk.Box):
         selected = self.view.get_selection().count_selected_rows()
         self.remove_button.set_sensitive(not self.busy and selected > 0)
         website = self.mode == "website"
-        review = self.mode == "statements"
+        review = self.mode in ("statements", "sun-performance")
+        rbc_performance = self.mode == "rbc-performance"
         has_pdf = any(Path(row[2]).suffix.lower() == ".pdf" for row in self.files)
         mortgage = self.mode == "mortgage"
         allocating = mortgage and any(Path(row[2]).suffix.lower() == ".csv" for row in self.files)
@@ -367,7 +373,7 @@ class Extractor(Gtk.Box):
         self.mortgage_range.set_sensitive(not self.busy)
         needs_date = allocating and not self.mortgage_start.get_text().strip()
         self.process_button.set_sensitive(not self.busy and bool(count) and not needs_date
-                                          and (not (review or mortgage) or has_pdf))
+                                          and (not (review or mortgage or rbc_performance) or has_pdf))
         self.source.set_sensitive(not self.busy and not count)
         self.source.set_tooltip_text("Remove all files to switch sources." if count else None)
         self.sun_task.set_visible(website or review)
@@ -379,7 +385,15 @@ class Extractor(Gtk.Box):
             self.from_date.set_text("")
             if self.mortgage_start.get_text():
                 self.mortgage_start.set_text("")
-        if mortgage:
+        if rbc_performance:
+            hint = "Add consecutive investment PDFs for returns, grants and growth by portfolio."
+            drop = "Drop RBC investment statements here"
+            csv_hint = ""
+        elif self.mode == "sun-performance":
+            hint = "Add plan PDFs for balances and website CSVs for dated returns."
+            drop = "Drop Sun Life statements and website activity here"
+            csv_hint = "Website contributions supply the dates needed for XIRR"
+        elif mortgage:
             hint = "Review mortgage PDFs. Add chequing CSVs to split recorded payments."
             drop = "Drop RBC mortgage PDFs and optional chequing CSVs here"
             csv_hint = "RBC chequing export or a Date,Payment list"
@@ -401,7 +415,8 @@ class Extractor(Gtk.Box):
         self.add_button.set_sensitive(not self.busy and not website and (review or mortgage or not count or has_pdf))
         self.add_button.set_tooltip_text("RBC mortgage documents" if mortgage else
                                          "Sun Life plan statements" if review else "RBC investment statements")
-        self.add_csv.set_sensitive(not self.busy and (review or mortgage or not has_pdf))
+        self.add_csv.set_visible(not rbc_performance)
+        self.add_csv.set_sensitive(not self.busy and not rbc_performance and (review or mortgage or not has_pdf))
         self.add_csv.set_tooltip_text(csv_hint)
         self.settings_button.set_sensitive(not self.busy)
         self.empty.set_visible(not count)
@@ -422,7 +437,7 @@ class Extractor(Gtk.Box):
             title = "Add chequing withdrawals" if csv_file else "Add RBC mortgage documents"
         elif self.mode == "website":
             title = "Add Sun Life website activity"
-        elif self.mode == "statements":
+        elif self.mode in ("statements", "sun-performance"):
             title = "Compare Sun Life activity" if csv_file else "Add Sun Life plan statements"
         else:
             title = "Add Direct Investing activity" if csv_file else "Add RBC statements"
@@ -455,11 +470,13 @@ class Extractor(Gtk.Box):
             if str(path) in known:
                 continue
             try:
+                if self.mode == "rbc-performance" and path.suffix.lower() != ".pdf":
+                    raise ValueError("RBC performance needs investment statement PDFs.")
                 if self.mode == "website" and path.suffix.lower() != ".csv":
                     raise ValueError("Choose a Sun Life website activity CSV.")
                 if path.suffix.lower() not in (".pdf", ".csv") or not path.is_file():
                     raise ValueError("Choose a local PDF or activity CSV.")
-                if (self.mode not in ("statements", "mortgage") and len(self.files)
+                if (self.mode not in ("statements", "mortgage", "sun-performance") and len(self.files)
                         and Path(self.files[0][2]).suffix.lower() != path.suffix.lower()):
                     raise ValueError("Process PDFs and CSVs separately.")
                 size = path.stat().st_size
@@ -496,7 +513,9 @@ class Extractor(Gtk.Box):
             return
         paths = [Path(row[2]) for row in self.files]
         options = {}
-        if self.mode == "mortgage":
+        if self.mode in ("rbc-performance", "sun-performance"):
+            options["performance"] = self.source.get_active_id()
+        elif self.mode == "mortgage":
             options["mortgage"] = True
             options["from_date"] = self.mortgage_start.get_text().strip() or None
             options["provisional"] = self.provisional.get_active()
@@ -547,6 +566,25 @@ class Extractor(Gtk.Box):
 
     def results_page(self):
         batch = self.batch
+        if batch.performance:
+            self.performance_view = PerformanceView(batch, preview)
+            back = button("Back", "go-previous-symbolic", self.go_back)
+            self.download = button("Save CSV", "document-save-symbolic", lambda: self.save(report=True))
+            self.download.set_tooltip_text("Review CSV for all selected portfolios and periods")
+            self.save_html = button("Save HTML", "web-browser-symbolic",
+                                    lambda: self.save(report=True, extension=".html"))
+            self.save_pdf = button("Save PDF", "document-save-symbolic",
+                                   lambda: self.save(report=True, extension=".pdf"), "primary", "next")
+            for control in (self.save_html, self.save_pdf):
+                control.set_sensitive(bool(batch.portfolios))
+                control.set_tooltip_text("Export the displayed portfolio through the selected date")
+            self.saved = label("", "success")
+            self.saved.set_hexpand(True)
+            self.saved.set_ellipsize(Pango.EllipsizeMode.MIDDLE)
+            content = [self.error_list()] if batch.errors else []
+            return style(line(*content, self.performance_view,
+                              line(back, self.saved, self.download, self.save_html, self.save_pdf, gap=10),
+                              vertical=True, gap=14), "body")
         count = len(batch.files)
         passed = count - len(batch.errors)
         summary = f"{passed} of {count} {'file' if count == 1 else 'files'} passed"
@@ -735,6 +773,7 @@ class Extractor(Gtk.Box):
         if results:
             results.destroy()
         self.batch = None
+        self.performance_view = None
         self.first.get_style_context().add_class("active")
         self.second.get_style_context().remove_class("active")
         self.update_selection()
@@ -754,7 +793,9 @@ class Extractor(Gtk.Box):
         dialog.destroy()
         return accepted
 
-    def save(self, report=False, prices=False):
+    def save(self, report=False, prices=False, extension=".csv"):
+        visual = extension in (".html", ".pdf")
+        kind = extension[1:].upper()
         prices = prices or (not report and self.batch.sun_life == "statements")
         multi_split = (self.multi_split or self.batch.mortgage) and not report and not prices
         if self.batch.mortgage and not report:
@@ -791,14 +832,19 @@ class Extractor(Gtk.Box):
             ):
                 return
         price_title = "Save purchase prices" if self.batch.sun_life == "website" else "Save closing prices"
+        title = price_title if prices else "Save reconciliation report" if report else "Save GnuCash transactions"
+        if self.batch.performance:
+            title = f"Save performance report as {kind}"
         dialog = Gtk.FileChooserDialog(
-            title=price_title if prices else "Save reconciliation report" if report else "Save GnuCash transactions",
+            title=title,
             transient_for=self.get_toplevel(), action=Gtk.FileChooserAction.SAVE,
         )
         dialog.add_buttons("Cancel", Gtk.ResponseType.CANCEL, "Save", Gtk.ResponseType.OK)
         dialog.set_default_response(Gtk.ResponseType.OK)
         name = "rbc_direct_investing" if self.batch.brokerage else "rbc_activity_extract"
-        if self.batch.mortgage:
+        if self.batch.performance:
+            name = ("rbc" if self.batch.performance == "rbc" else "sun_life") + "_performance"
+        elif self.batch.mortgage:
             name = "rbc_mortgage"
         elif self.batch.sun_life:
             name = "sun_life_" + self.batch.sun_life
@@ -806,20 +852,29 @@ class Extractor(Gtk.Box):
             name = "sun_life_purchase_prices" if self.batch.sun_life == "website" else "sun_life_prices"
         if multi_split:
             name += "_multi"
-        dialog.set_current_name(name + ("_reconciliation.csv" if report else ".csv"))
+        options = {}
+        if visual:
+            view = self.performance_view
+            options = {"portfolio": view.portfolio, "as_of": view.end}
+            account = view.portfolio.name.removeprefix("Assets:Investments:")
+            slug = "".join(c if c.isalnum() else "-" for c in account).strip("-")[:85]
+            name = f"{name}-{slug}-{view.end}"
+        elif report and not self.batch.performance:
+            name += "_reconciliation"
+        dialog.set_current_name(name + extension)
         while dialog.run() == Gtk.ResponseType.OK:
             path = Path(dialog.get_filename())
-            if path.suffix.lower() != ".csv":
-                path = path.with_name(path.name + ".csv")
+            if path.suffix.lower() != extension:
+                path = path.with_name(path.name + extension)
             if path.exists() and not self.message(
-                f"Replace {path.name}?", "The existing CSV will be replaced.", "Replace"
+                f"Replace {path.name}?", f"The existing {kind} will be replaced.", "Replace"
             ):
                 continue
             try:
                 self.batch.save(path, report=report, prices=prices, allow_partial=True,
-                                multi_split=multi_split)
+                                multi_split=multi_split, **options)
             except (OSError, ValueError) as error:
-                self.message("Could not save CSV", str(error))
+                self.message(f"Could not save {kind}", str(error))
                 continue
             self.saved.set_text(f"Saved to {path}")
             self.saved.set_tooltip_text(str(path))

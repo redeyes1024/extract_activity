@@ -11,7 +11,8 @@ a = Analysis(
     pathex=[],
     binaries=[(str(xapp), 'modules')] if xapp.is_file() else [],
     datas=[('../src/assets', 'assets'), ('../config/config.example.ini', 'config')],
-    hiddenimports=[],
+    # GTK's draw signal loads these Python bindings dynamically.
+    hiddenimports=['cairo', 'gi._gi_cairo'],
     hookspath=[],
     hooksconfig={'gi': {'icons': ['Adwaita'], 'themes': [], 'languages': ['en'],
                         'module-versions': {'Gtk': '3.0', 'Gdk': '3.0'}}},

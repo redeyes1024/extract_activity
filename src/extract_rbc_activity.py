@@ -17,6 +17,7 @@ import pdfplumber
 if __package__:
     from . import direct_investing as direct
     from .gnucash_export import COLUMNS, SPLIT_COLUMNS, import_row, split_rows
+    from . import performance as perf
     from . import mortgage as loan
     from . import sun_life as sun
     from . import sun_statements
@@ -25,6 +26,7 @@ if __package__:
 else:
     import direct_investing as direct
     from gnucash_export import COLUMNS, SPLIT_COLUMNS, import_row, split_rows
+    import performance as perf
     import mortgage as loan
     import sun_life as sun
     import sun_statements
@@ -259,6 +261,8 @@ class Position:
     opening: Decimal | None = None
     closing: Decimal | None = None
     closing_date: str = ""
+    opening_value: Decimal | None = None
+    closing_value: Decimal | None = None
     records: list[dict] = field(default_factory=list)
     derived_transfers: list[tuple[str, Decimal]] = field(default_factory=list)
     capital_returns: list[tuple[str, Decimal]] = field(default_factory=list)
@@ -289,12 +293,14 @@ class Position:
                 if self.opening is not None or self.records or self.closing is not None:
                     raise ValueError("Unexpected second or out-of-order opening balance")
                 self.opening = amount
+                self.opening_value = values[-1]
             else:
                 if self.closing is not None:
                     raise ValueError("Repeated closing balance")
                 if date and any(row["Date"] > date for row in self.records):
                     raise ValueError("Transaction dated after statement closing date")
                 self.closing = amount
+                self.closing_value = values[-1]
                 self.closing_date = date or ""
             return
         if not date:
@@ -501,6 +507,8 @@ class Batch:
     brokerage: bool = False
     excluded: list[dict] = field(default_factory=list)
     sun_life: str = ""
+    performance: str = ""
+    portfolios: list = field(default_factory=list)
     mortgage: bool = False
     mortgage_summary: str = ""
     prices: list[dict] = field(default_factory=list)
@@ -539,13 +547,26 @@ class Batch:
     def splits(self):
         return split_rows(self.rows)
 
-    def save(self, path, *, report=False, prices=False, allow_partial=False, multi_split=False):
+    def save(self, path, *, report=False, prices=False, allow_partial=False, multi_split=False,
+             portfolio=None, as_of=None):
         path = Path(path)
         if multi_split and (report or prices or self.sun_life == "statements"):
             raise ValueError("Multi-split applies only to transaction exports.")
-        if path.suffix.lower() != ".csv" or any(path.resolve() == f.resolve() for f in self.files):
+        if any(path.resolve() == f.resolve() for f in self.files):
+            raise ValueError("Choose a destination separate from your input files.")
+        if self.performance and report and not prices and path.suffix.lower() in (".pdf", ".html"):
+            if __package__:
+                from .performance_report import save_visual
+            else:
+                from performance_report import save_visual
+            return save_visual(self, path, portfolio, as_of)
+        if path.suffix.lower() != ".csv":
             raise ValueError("Choose a CSV file separate from your input files.")
-        if self.mortgage:
+        if self.performance:
+            if not report or prices or multi_split:
+                raise ValueError("Performance is a review report only.")
+            write_csv(path, perf.REPORT_COLUMNS, self.checks)
+        elif self.mortgage:
             if prices:
                 raise ValueError("Mortgage reports do not export prices.")
             if report:
@@ -585,11 +606,24 @@ class Batch:
 
 
 def process_files(paths, progress=None, *, website=False, statements=False, from_date=None,
-                  include_unpaired=False, mortgage=False, provisional=False):
+                  include_unpaired=False, mortgage=False, provisional=False, performance=""):
     """Use the appropriate source-specific validation and report for each batch."""
     files = sorted({Path(path).absolute() for path in paths},
                    key=lambda path: (path.name, str(path)))
     batch = Batch(files)
+    if performance:
+        if (performance not in ("rbc", "sun") or website or statements or mortgage or include_unpaired
+                or provisional or from_date is not None):
+            raise ValueError("Select only RBC or Sun Life performance, without import options.")
+        if CONFIG_ERROR:
+            raise ValueError(CONFIG_ERROR)
+        batch.performance = performance
+        if performance == "rbc":
+            perf.rbc_portfolios(batch, progress, parse_pages, reconcile)
+        else:
+            entries = sun_statements.populate(batch, SUN_SETTINGS["fund_name"], progress)
+            perf.sun_portfolio(batch, entries)
+        return batch
     if mortgage:
         if website or statements or include_unpaired:
             raise ValueError("Process mortgage and Sun Life files separately.")
@@ -687,6 +721,8 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("files", type=Path, nargs="*", help="PDFs or CSVs, or omit for the desktop app")
     source = parser.add_mutually_exclusive_group()
+    source.add_argument("--performance", choices=("rbc", "sun"), default="",
+                        help="Review statement values, growth and XIRR. Use --report for results.")
     source.add_argument("--mortgage", action="store_true",
                         help="Review RBC mortgage PDFs and allocate existing chequing withdrawals (multi-split)")
     parser.add_argument("--include-provisional", action="store_true",
@@ -705,10 +741,12 @@ def main(argv=None):
     mode.add_argument("--check", action="store_true", help="Check files without saving transactions")
     mode.add_argument("-o", "--output", type=Path, help="Destination for the GnuCash CSV")
     mode.add_argument("--prices", type=Path, help="Statement closing prices or Sun Life website purchase prices")
-    parser.add_argument("--report", type=Path, help="Optional destination for the reconciliation CSV")
+    parser.add_argument("--report", type=Path, help="Review CSV, or a single-portfolio PDF or HTML with --performance")
     parser.add_argument("--multi-split", action="store_true",
                         help="Write a multi-split transaction CSV for Advanced Portfolio with -o")
     args = parser.parse_args(argv)
+    if args.performance and (args.output or args.install_launcher or not args.files):
+        parser.error("--performance needs statement files and can only save --report")
     if args.include_provisional and not args.mortgage:
         parser.error("--include-provisional requires --mortgage")
     if args.multi_split and not args.output:
@@ -752,9 +790,19 @@ def main(argv=None):
         batch = process_files(args.files, from_date=args.from_date,
                               statements=args.sun_statements, website=args.sun_website,
                               include_unpaired=args.include_unpaired, mortgage=args.mortgage,
-                              provisional=args.include_provisional)
+                              provisional=args.include_provisional, performance=args.performance)
         if args.report:
             batch.save(args.report, report=True)
+        if batch.performance:
+            for portfolio in batch.portfolios:
+                end = portfolio.periods[-1].end
+                print(f"{portfolio.name} as of {end}  ·  CAD {portfolio.periods[-1].closing:,.2f}")
+                for row in portfolio.returns[end]:
+                    rate = f"{row['XIRR %']:.2f}%" if "XIRR %" in row else "unavailable"
+                    print(f"  {row['Period']} XIRR {rate}  {row['Details']}".rstrip())
+            for path, error in batch.errors.items():
+                print(f"{path}: {error}", file=sys.stderr)
+            return int(bool(batch.errors) or not batch.portfolios)
         if args.sun_statements:
             print(f"{len(batch.prices)} distinct statement prices. No transactions generated.")
             for row in batch.checks:

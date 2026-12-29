@@ -121,6 +121,80 @@ class DesktopTests(unittest.TestCase):
         self.assertIsNone(panel.batch)
         self.assertIsNone(panel.pages.get_child_by_name("results"))
 
+    def test_performance_dashboard_switches_portfolio_and_saves_only_a_report(self):
+        from tests.test_performance import example, pdf
+        panel = self.panel
+        panel.rbc_task.set_active_id("rbc-performance")
+        self.assertFalse(panel.add_csv.get_visible())
+        docs = {self.large: example(), self.small: example().replace("123456789", "987654321")}
+        accounts = {"123456789": "Assets:Example RRSP", "987654321": "Assets:Example TFSA"}
+        with patch.object(app, "ACCOUNT_MAP", accounts), \
+             patch.object(app.perf.pdfplumber, "open", side_effect=lambda p: pdf(docs[p])):
+            self.process(self.large, self.small)
+        dashboard = panel.performance_view
+        self.assertEqual(dashboard.asof.get_active_text(), "2025-12-31")
+        self.assertEqual(dashboard.portfolio.name, "Assets:Example RRSP")
+        dashboard.pick.set_active(1)
+        self.assertEqual(dashboard.portfolio.name, "Assets:Example TFSA")
+        self.assertEqual(dashboard.tabs.get_n_pages(), 6)
+        with patch.object(ui.Gtk, "FileChooserDialog") as chooser:
+            chooser.return_value.run.return_value = ui.Gtk.ResponseType.OK
+            chooser.return_value.get_filename.return_value = str(self.root / "report.csv")
+            panel.download.clicked()
+        with (self.root / "report.csv").open() as saved:
+            self.assertEqual(next(csv.reader(saved)), app.perf.REPORT_COLUMNS)
+        panel.go_back()
+        self.assertIsNone(panel.performance_view)
+
+    def test_visual_buttons_use_current_selection_and_add_extension(self):
+        from datetime import date
+        from decimal import Decimal
+        from src import performance as perf
+        panel = self.panel
+        panel.rbc_task.set_active_id("rbc-performance")
+        batch = app.Batch([], performance="rbc")
+        periods = [perf.Period(date(year-1, 12, 31), date(year, 12, 31),
+                               Decimal(100 + i), Decimal(101 + i), (), "statement.pdf")
+                   for i, year in enumerate((2024, 2025))]
+        for name in ("Other", "Selected"):
+            perf.register(batch, perf.Portfolio(name, periods))
+        panel.finish(batch)
+        panel.performance_view.pick.set_active(1)
+        panel.performance_view.asof.set_active(1)
+        for ext, save in (("html", panel.save_html), ("pdf", panel.save_pdf)):
+            with patch.object(ui.Gtk, "FileChooserDialog") as chooser:
+                chooser.return_value.run.side_effect = [ui.Gtk.ResponseType.OK, ui.Gtk.ResponseType.CANCEL]
+                chooser.return_value.get_filename.return_value = str(self.root / "portfolio")
+                save.clicked()
+                name = chooser.return_value.set_current_name.call_args.args[0]
+                self.assertIn("Selected-2024-12-31." + ext, name)
+            self.assertTrue((self.root / ("portfolio." + ext)).is_file())
+        html = (self.root / "portfolio.html").read_text()
+        self.assertIn("Selected", html)
+        self.assertNotIn("Other", html)
+        self.assertNotIn("2025-12-31", html)
+        panel.go_back()
+        panel.finish(app.Batch([], performance="rbc"))
+        self.assertFalse(panel.save_pdf.get_sensitive() or panel.save_html.get_sensitive())
+
+    def test_sun_performance_accepts_optional_web_history(self):
+        panel = self.panel
+        panel.source.set_active_id("sun")
+        panel.sun_task.set_active_id("sun-performance")
+        self.assertTrue(panel.sun_task.get_visible())
+        self.assertFalse(panel.rbc_task.get_visible())
+        activity_file = self.root / "activity.csv"
+        activity_file.write_text(WEB)
+        panel.add_files([activity_file])
+        self.assertFalse(panel.process_button.get_sensitive())
+        with patch.object(app, "SUN_SETTINGS", SETTINGS), \
+             patch.object(app.sun_statements, "read_pdf", return_value=statement()):
+            self.process(self.small)
+        self.assertEqual(panel.batch.performance, "sun")
+        self.assertFalse(panel.batch.rows)
+        self.assertTrue(panel.download.get_sensitive())
+        self.assertEqual(panel.performance_view.asof.get_active_text(), "2026-03-31")
+
     def test_mortgage_workflow_requires_pdf_date_and_confirmed_allocations(self):
         from tests.test_mortgage import ACCOUNTS, CSV, FIRST, SECOND
         panel = self.panel
@@ -290,7 +364,7 @@ class DesktopTests(unittest.TestCase):
         panel.source.set_active_id("sun")
         self.assertTrue(panel.sun_task.get_visible())
         self.assertEqual([row[0] for row in panel.sun_task.get_model()],
-                         ["Website activity", "Statement reconciliation"])
+                         ["Website activity", "Statement reconciliation", "Performance"])
         self.assertEqual(panel.mode, "website")
         self.assertFalse(panel.add_button.get_visible())
         activity_file = self.root / "activity.csv"

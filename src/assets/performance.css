@@ -1,0 +1,52 @@
+* { box-sizing: border-box; }
+body { margin: 0; background: #f1f5f6; color: #153140; font: 15px/1.45 system-ui, sans-serif; }
+main { max-width: 1070px; margin: 30px auto; padding: 36px 48px; background: white;
+       box-shadow: 0 4px 24px #183f4610; border-radius: 12px; }
+header, footer { color: #087268; padding-bottom: 15px; border-bottom: 1px solid #c8dbdd; }
+header { display: flex; justify-content: space-between; gap: 14px; align-items: baseline; }
+header span { color: #52707b; text-transform: uppercase; font-size: 12px; letter-spacing: .12em; }
+h1 { font-size: 32px; margin: 24px 0 0; letter-spacing: -.03em; overflow-wrap: anywhere; }
+h2 { margin: 26px 0 12px; font-size: 20px; }
+p, footer { color: #526b79; margin: 5px 0 15px; font-size: 14px; }
+p:empty { display: none; }
+a { color: #965019; }
+.cards { display: grid; grid-template-columns: 1.35fr repeat(4, 1fr); margin: 24px 0 10px;
+         color: #456474; font-size: 14px; font-variant-numeric: tabular-nums; }
+.cards div { padding: 14px 16px; background: #ebf6f4; border-right: 2px solid white; }
+.cards strong { display: block; font-size: 23px; color: #076c62; margin-top: 3px; }
+.cards .loss { color: #ac442f; }
+figure { margin: 0; }
+img { width: 100%; display: block; }
+.scroll { overflow-x: auto; }
+table { border-collapse: collapse; width: 100%; font-size: 14px; font-variant-numeric: tabular-nums; }
+th, td { padding: 9px 11px; text-align: left; border-bottom: 1px solid #e3eaed; }
+th { background: #193b47; color: #fff; font-weight: 600; }
+tr:nth-child(even) { background: #f4f8f9; }
+td:first-child, .num { white-space: nowrap; }
+.num { text-align: right; }
+.sub { padding-left: 28px; color: #59727d; }
+#Review { scroll-margin-top: 24px; }
+#Review th { background: #754115; }
+footer { border-top: 1px solid #c8dbdd; border-bottom: none; padding-top: 16px; margin-top: 30px; }
+@media (max-width: 850px) {
+  main { margin: 0; padding: 16px; }
+  .cards { grid-template-columns: 1fr 1fr; gap: 2px; }
+  .cards div:first-child { grid-column: span 2; }
+  figure { overflow-x: auto; }
+  img { min-width: 630px; }
+}
+@media print {
+  @page { margin: 12mm; }
+  main { padding: 0; margin: 0; box-shadow: none; }
+  .scroll, figure { overflow: visible; }
+  figure, tr, .cards { break-inside: avoid; }
+  h2 { break-after: avoid; }
+  .cards { grid-template-columns: 1.35fr repeat(4, 1fr); }
+  .cards div:first-child { grid-column: auto; }
+  .cards div { padding: 6px; font-size: 9pt; }
+  .cards strong { font-size: 12pt; }
+  img { min-width: 0; }
+  table { font-size: 8pt; }
+  th, td { padding: 4px 3px; }
+  th, #Review th { color: #153140; background: white; border-bottom: 1px solid #456474; }
+}

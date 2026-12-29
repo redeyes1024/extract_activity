@@ -1,8 +1,9 @@
 # Statement Extractor for GnuCash
 
 This desktop app converts RBC investment statements, Direct Investing activity,
-mortgage payments and Sun Life website purchases into GnuCash CSVs. It also reconciles Sun Life statements
-and exports fund prices. Files stay local and results are saved on request.
+mortgage payments and Sun Life website purchases into GnuCash CSVs. It also
+[measures portfolio performance](#portfolio-performance), reconciles Sun Life
+statements and exports fund prices. Files stay local and results are saved on request.
 
 ## Use the desktop app
 
@@ -18,7 +19,8 @@ On first use, open **Settings** in the upper right to add your accounts.
    **Add CSVs** for Direct Investing. Choose [**RBC → Mortgage**](#rbc-mortgage)
    for mortgage PDFs and optional chequing CSVs. For Sun Life, choose **Website activity** (default)
    for CSV imports or **Statement reconciliation** for plan PDFs and
-   optional website CSVs. You can also drop files onto the table.
+   optional website CSVs. Choose **Performance** under either source for returns.
+   You can also drop files onto the table.
    Remove all files to switch sources.
    Add more files at any time before processing. Click **File name** or **Size**
    to sort, then click again to reverse the order. Select rows and click
@@ -221,6 +223,72 @@ and reinvestments. It excludes a whole file on unsupported activity, unknown
 symbols, currencies other than CAD or unexplained differences such as fees.
 Sales, bonds and currency conversions need separate review. Identical rows
 in overlapping files are counted once per occurrence within the selected batch.
+
+## Portfolio performance
+
+1. Choose **RBC → Performance** and add consecutive investment statement PDFs
+   for your RESP, RRSP or TFSA. You can select several accounts at once.
+   Direct Investing activity CSVs lack the opening and closing market values
+   needed here.
+2. For a Sun Life group RRSP, start a separate **Sun Life → Performance**
+   batch. Add plan PDFs and the original or cleaned website activity CSVs.
+   Include the previous December statement when available to check units.
+   The PDFs alone show values, member and employer totals, and growth. Returns
+   require dated activity matching each contributor's total for each interval
+   with contributions.
+3. Click **Process**, choose the portfolio and set **As of** to a statement
+   end date. To see a calendar year, choose its December 31 statement and
+   read **1 year XIRR**. **Since start** begins at the opening value of the
+   earliest selected statement, which may be later than the account opening.
+4. **Value** compares the portfolio with its opening balance plus net deposits.
+   **Returns** charts rolling one-year XIRR. Hover over a point for its value.
+   **Breakdown** compares the selected periods. **Statements** and **Activity**
+   show the amounts and dates used. **Review** explains gaps and discrepancies.
+5. Choose **Save PDF**, **Save HTML** or **Save CSV**. Performance never reads
+   a GnuCash book or generates import transactions.
+
+### Export a performance report
+
+| Button | What the file contains | Best for |
+| --- | --- | --- |
+| **Save PDF** | Displayed portfolio through the **As of** date, with charts, tables and review notes | Printing or archiving a searchable report |
+| **Save HTML** | Same portfolio and date, with embedded graphics and scrollable tables | Opening offline in a browser |
+| **Save CSV** | Every portfolio and reporting date in the batch, including source filenames and checks | Filtering or calculating in a spreadsheet |
+
+The first PDF page gives the market value, XIRRs, value chart and breakdown.
+Long histories continue on numbered pages with repeated column headings.
+HTML needs no internet connection or companion files. Both visual formats
+omit source filenames, but they still contain private balances and activity.
+Check **Review** for any excluded files or gaps before using the figures.
+
+### How to read the figures
+
+XIRR is the annualized return on the money invested, weighted by the dates
+and amounts of cash flows. It uses actual days and a 365-day year. The opening
+market value and deposits count as money invested. Withdrawals and the closing
+market value count as money returned. Rates for periods shorter than a year
+are annualized too.
+
+- **Investment growth** equals closing value minus opening value minus
+  deposits plus withdrawals. It includes reinvested income. Purchases using
+  money already in the account and balanced fund switches add no new money.
+- **1, 3 and 5 year XIRR** and **Since start XIRR** treat grants and employer
+  payments as deposits. For an RESP, **XIRR with grants as benefit** leaves
+  grants received during that period out of deposits, so their benefit is
+  included in the return. The opening balance stays the same in both calculations.
+- **Other inflows** includes RBC internal contributions. Check the funding
+  source before treating them as personal savings. A Sun Life unit discrepancy
+  is flagged for review even if the dated cash totals agree.
+- If an RBC statement is missing, **Review** may still show a verified return.
+  The app checks deposits and withdrawals separately in the year-to-date
+  columns on both sides of the gap. When these prove that no money entered
+  or left the account during the gap, XIRR and growth remain available.
+  The value chart uses the next statement's opening balance. Activity and
+  reinvested income cover only the statements supplied. Add the missing PDF
+  for the full transaction history.
+- A dash means the app could not establish a return. Check the date range,
+  missing statements, opening balances and deposit dates in **Review**.
+  An incomplete interval blocks only the returns that need it.
 
 ## RBC mortgage
 
@@ -425,7 +493,7 @@ The desktop interface uses GTK 3 and PyGObject. On Linux Mint or Ubuntu, install
 the system bindings and make them available to the Python 3.10+ environment.
 
 ```bash
-sudo apt install python3-venv python3-gi gir1.2-gtk-3.0 librsvg2-common
+sudo apt install python3-venv python3-gi python3-gi-cairo gir1.2-gtk-3.0 gir1.2-pango-1.0 librsvg2-common
 python3 -m venv --system-site-packages .venv
 .venv/bin/python -m pip install -r requirements.txt
 .venv/bin/python src/extract_rbc_activity.py
@@ -443,6 +511,10 @@ existing investment scripts on the 12-column **NActivityParser** layout.
 Mortgage exports always use **NActivityMulti**. A mortgage CSV requires
 `--from-date`. Only use `--include-provisional` after reviewing unconfirmed splits.
 
+For `--performance`, choose a `.pdf` or `.html` report path for a single
+portfolio through its latest statement. Use the desktop app to choose an
+earlier date or select a portfolio from a mixed batch.
+
 ```bash
 ./dist/rbc_parser --check statement.pdf
 ./dist/rbc_parser --multi-split -o transactions_multi.csv --report balances.csv first.pdf second.pdf
@@ -452,6 +524,10 @@ Mortgage exports always use **NActivityMulti**. A mortgage CSV requires
 ./dist/rbc_parser --sun-website --from-date 2026-01-01 --multi-split -o rrsp_multi.csv --report review.csv website.csv
 ./dist/rbc_parser --sun-website --from-date 2026-01-01 --prices purchase-prices.csv website.csv
 ./dist/rbc_parser --sun-statements --report checks.csv --prices prices.csv prior-dec.pdf march.pdf activity.csv
+./dist/rbc_parser --performance rbc --report performance.csv march.pdf june.pdf september.pdf december.pdf
+./dist/rbc_parser --performance rbc --report performance.pdf march.pdf june.pdf september.pdf december.pdf
+./dist/rbc_parser --performance sun --report plan-returns.html prior-dec.pdf december.pdf website.csv
+./dist/rbc_parser --performance sun --report plan-returns.csv prior-dec.pdf december.pdf website.csv
 ```
 
 ## Read the RBC PDF reconciliation report

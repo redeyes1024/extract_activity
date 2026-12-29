@@ -254,3 +254,5 @@ def populate(batch, fund, progress):
     for day, problem in issues:
         if day > covered.get(int(day[:4]), ""):
             checks.append({"Status": "Outside range", "Date": day, "Details": problem})
+    # Only the read-only performance view consumes these deduplicated cash dates.
+    return list(activity.values())

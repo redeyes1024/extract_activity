@@ -90,3 +90,12 @@
     box-shadow: none; -gtk-icon-shadow: none;
 }
 .extractor .settings button.remove-row:hover { background: #fff0e8; color: #ad3a22; }
+
+.extractor .performance-strip {
+    background: #ffffff; border: 1px solid #d6e0e5; border-radius: 9px;
+}
+.extractor .performance-stat { padding: 11px 14px; border-right: 1px solid #e4ebef; }
+.extractor .performance-stat:last-child { border-right: none; }
+.extractor .performance-value { font-size: 21px; font-weight: 700; color: #086d61; }
+.extractor .performance-value.negative { color: #ae462b; }
+.extractor .performance-note { color: #955315; font-size: 13px; }
