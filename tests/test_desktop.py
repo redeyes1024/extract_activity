@@ -136,7 +136,8 @@ class DesktopTests(unittest.TestCase):
         self.assertEqual(dashboard.portfolio.name, "Assets:Example RRSP")
         dashboard.pick.set_active(1)
         self.assertEqual(dashboard.portfolio.name, "Assets:Example TFSA")
-        self.assertEqual(dashboard.tabs.get_n_pages(), 6)
+        self.assertEqual(dashboard.tabs.get_n_pages(), 7)
+        self.assertEqual(dashboard.tabs.get_tab_label_text(dashboard.tabs.get_nth_page(3)), "Growth composition")
         with patch.object(ui.Gtk, "FileChooserDialog") as chooser:
             chooser.return_value.run.return_value = ui.Gtk.ResponseType.OK
             chooser.return_value.get_filename.return_value = str(self.root / "report.csv")
@@ -156,7 +157,7 @@ class DesktopTests(unittest.TestCase):
         periods = [perf.Period(date(year-1, 12, 31), date(year, 12, 31),
                                Decimal(100 + i), Decimal(101 + i), (), "statement.pdf")
                    for i, year in enumerate((2024, 2025))]
-        for name in ("Other", "Selected"):
+        for name in ("Unselected portfolio", "Selected"):
             perf.register(batch, perf.Portfolio(name, periods))
         panel.finish(batch)
         panel.performance_view.pick.set_active(1)
@@ -171,7 +172,7 @@ class DesktopTests(unittest.TestCase):
             self.assertTrue((self.root / ("portfolio." + ext)).is_file())
         html = (self.root / "portfolio.html").read_text()
         self.assertIn("Selected", html)
-        self.assertNotIn("Other", html)
+        self.assertNotIn("Unselected portfolio", html)
         self.assertNotIn("2025-12-31", html)
         panel.go_back()
         panel.finish(app.Batch([], performance="rbc"))

@@ -6,10 +6,10 @@ gi.require_version("Gtk", "3.0")
 from gi.repository import Gtk
 
 if __package__:
-    from .performance_report import breakdown_data, chart_data, draw_chart, rate
+    from .performance_report import Composition, breakdown_data, chart_data, draw_chart, draw_composition, rate
     from .widgets import label, line, style
 else:
-    from performance_report import breakdown_data, chart_data, draw_chart, rate
+    from performance_report import Composition, breakdown_data, chart_data, draw_chart, draw_composition, rate
     from widgets import label, line, style
 
 
@@ -63,6 +63,28 @@ def chart(portfolio, end, rates=False):
     area.set_has_tooltip(True)
     area.connect("query-tooltip", tooltip)
     return area
+
+
+def growth_chart(rows, sun):
+    composition = Composition(rows, sun)
+    try:
+        gi.require_foreign("cairo")
+    except ImportError:
+        fallback = label(composition.describe(), "muted")
+        fallback.set_line_wrap(True)
+        return fallback
+    area = Gtk.DrawingArea(hexpand=True, vexpand=True)
+    area.set_size_request(380, 156)
+    area.get_accessible().set_name("Growth composition in CAD")
+    area.get_accessible().set_description(composition.describe())
+    area.connect("draw", lambda widget, cr: draw_composition(
+        cr, composition, widget.get_allocated_width(), widget.get_allocated_height()))
+    note = label(composition.note, "muted")
+    note.set_line_wrap(True)
+    note.set_max_width_chars(90)
+    note.set_margin_start(12)
+    note.set_margin_top(8)
+    return line(note, area, vertical=True, gap=4)
 
 
 class PerformanceView(Gtk.Box):
@@ -135,6 +157,7 @@ class PerformanceView(Gtk.Box):
         add("Value", chart(pf, end))
         add("Returns", chart(pf, end, True))
         add("Breakdown", self.breakdown(rows))
+        add("Growth composition", growth_chart(rows, self.batch.performance == "sun"))
         data = [r for r in self.batch.checks if r.get("Portfolio") == pf.name and r.get("Date", "") <= str(end)]
         history = [r for r in data if r.get("Period") == "Statement"]
         activity = [r for r in data if r.get("Period") == "Activity"]

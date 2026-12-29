@@ -16,6 +16,7 @@ METRICS = [
     ("Other grants", "    Other grants"), ("Transfers in", "Transfers in"),
     ("Other inflows", "Other inflows"), ("Withdrawals", "Withdrawals"),
     ("Growth", "Investment growth"), ("Reinvested", "    Reinvested income"),
+    ("Other growth", "    Other growth"),
     ("Closing", "Closing value"), ("With grants %", "XIRR with grants as benefit"),
 ]
 TEAL, BLUE, GRAY = (.025, .46, .41), (.31, .37, .69), (.32, .40, .47)
@@ -140,6 +141,8 @@ def breakdown_data(rows, sun):
             continue
         data.append({"Measure": title, **{r["Period"]: format_value(r, key) for r in rows}})
     message = "Growth includes reinvested income."
+    if any(r.get("Growth composition") == "Estimated" for r in rows):
+        message += " The income split is estimated for periods with missing statements. See Review."
     if any("With grants %" in r for r in rows):
         message += " Grant benefit XIRR excludes grants from deposits."
     if sun:
@@ -161,6 +164,95 @@ def amount(value):
     return "—" if value is None else f"{value:,.2f}"
 
 
+class Composition:
+    """Render a split only when the two amounts are known for the entire period."""
+
+    headings = ("Period", "Share of growth", "Reinvested income", "Other growth", "Total growth")
+
+    def __init__(self, horizons, sun):
+        self.note = "Other growth is total investment growth minus reinvested income. Losses are shown in CAD only."
+        if sun:
+            self.note = "Sun Life reports total growth without a separate reinvested income amount."
+        elif any(r.get("Growth composition") == "Estimated" for r in horizons):
+            self.note = "* Estimated split. Fund units and book costs suggest no reinvestments in the gap. See Review."
+        self.rows = []
+        for r in horizons:
+            growth = r.get("Growth")
+            share = r.get("Reinvested share %")
+            if growth is None:
+                bar = "See Review"
+            elif "Other growth" not in r:
+                bar = "Total only" if sun else "Incomplete activity"
+            elif growth < 0:
+                bar = "Net loss"
+            elif growth == 0:
+                bar = "No net growth"
+            elif share is None:
+                bar = "Offsetting loss"
+            else:
+                bar = share
+            values = (r.get("Reinvested") if "Other growth" in r else None, r.get("Other growth"), growth)
+            cells = tuple(amount(v) for v in values)
+            percentages = (f"{share:.2f}%", f"{r['Other growth share %']:.2f}%") if share is not None else ("", "")
+            suffix = " *" if r.get("Growth composition") == "Estimated" else ""
+            self.rows.append((r["Period"] + suffix, bar, cells, percentages))
+
+    def describe(self):
+        lines = [self.note]
+        for title, bar, cells, percentages in self.rows:
+            parts = [title, *(f"{k} {v} {p}" for k, v, p in zip(self.headings[2:], cells, (*percentages, "")))]
+            if isinstance(bar, str):
+                parts.append(bar)
+            lines.append(", ".join(parts))
+        return "\n".join(lines)
+
+
+def draw_composition(cr, composition, width, height):
+    """Stacked shares and signed CAD amounts, shared by GTK and PDF."""
+    ink, loss = (.09, .22, .28), (.68, .24, .15)
+    cr.save()
+    scale = min(width / 750, height / 205, 1.2)
+    cr.scale(scale, scale)
+    w, h = width / scale, min(height / scale, 265)
+    top = (height / scale - h) / 2
+    cr.translate(0, top)
+    cr.select_font_face("Sans")
+
+    def text(x, y, caption, color=ink, size=13, right=False):
+        cr.set_source_rgb(*color)
+        cr.set_font_size(size)
+        cr.move_to(x - (cr.text_extents(caption)[2] if right else 0), y)
+        cr.show_text(caption)
+
+    def box(x, y, length, thickness, color):
+        cr.set_source_rgb(*color)
+        cr.rectangle(x, y, length, thickness)
+        cr.fill()
+
+    left, length = 105, w - 546
+    ends = (w-299, w-152, w-13)
+    text(13, 18, "Period", GRAY, 12)
+    text(left, 18, "Share of growth", GRAY, 12)
+    for x, heading, color in zip(ends, composition.headings[2:], (TEAL, BLUE, GRAY)):
+        text(x, 18, heading, color, 12, True)
+    step = (h - 28) / len(composition.rows)
+    for i, (title, bar, cells, percentages) in enumerate(composition.rows):
+        y = 28 + step * (i + .5)
+        box(0, y - step / 2, w, 1, (.87, .91, .92))
+        text(13, y+4, title)
+        if isinstance(bar, str):
+            text(left, y+4, bar, GRAY, 12)
+        else:
+            split = length * float(bar) / 100
+            box(left, y-7, split, 14, TEAL)
+            box(left+split, y-7, length-split, 14, BLUE)
+        for x, cell, pct, color in zip(ends, cells, (*percentages, ""), (TEAL, BLUE, ink)):
+            text(x, y-2 if pct else y+4, cell, loss if cell.startswith("-") else ink, 13, True)
+            if pct:
+                text(x, y+13, pct, color, 11.5, True)
+    cr.restore()
+
+
 class Report:
     """One portfolio as of one statement close. Exclude paths and other portfolios."""
 
@@ -175,6 +267,7 @@ class Report:
                       *((r["Period"] + " XIRR", rate(r)) for r in horizons)]
         self.value = chart_data(portfolio, end, False)
         self.returns = chart_data(portfolio, end, True)
+        self.composition = Composition(horizons, batch.performance == "sun")
         figures, note = breakdown_data(horizons, batch.performance == "sun")
         periods = tuple(r["Period"] for r in horizons)
         self.breakdown = Table("Breakdown", ("CAD", *periods),
@@ -219,6 +312,19 @@ class Report:
 
 def html_report(report, cairo):
     """Single-file offline report. Charts contain only locally drawn paths."""
+    def composition(data):
+        headings = "".join(f'<th>{heading}</th>' for heading in data.headings)
+        rows = []
+        for title, bar, cells, percentages in data.rows:
+            graphic = (escape(bar) if isinstance(bar, str) else
+                       f'<div class="mix" aria-hidden="true"><div style="width:{bar:.2f}%"></div></div>')
+            values = "".join(f'<td class="num">{escape(value)}<small>{pct}</small></td>'
+                             for value, pct in zip(cells, (*percentages, "")))
+            rows.append(f'<tr><td>{escape(title)}</td><td>{graphic}</td>{values}</tr>')
+        return (f'<section id="composition"><h2>Growth composition</h2><p>{escape(data.note)}</p>'
+                f'<div class="scroll"><table><thead><tr>{headings}</tr></thead>'
+                f'<tbody>{"".join(rows)}</tbody></table></div></section>')
+
     def chart(segments, rates=False):
         title = "Rolling one-year returns" if rates else "Portfolio value"
         if not segments:
@@ -255,7 +361,7 @@ def html_report(report, cairo):
 <body><main><header><b>Statement Extractor</b><span>Investment performance</span></header>
 <h1>{name}</h1><p>{report.caption}</p>
 <div class="cards">{cards}</div><p>{report.explanation} {notice}</p>
-{chart(report.value)}{table(report.breakdown)}{chart(report.returns, True)}
+{chart(report.value)}{table(report.breakdown)}{composition(report.composition)}{chart(report.returns, True)}
 {table(report.history)}{table(report.review) if report.review.rows else ""}
 {table(report.activity) if report.activity.rows else '<h2>Activity</h2><p>No dated activity in this period.</p>'}
 <footer>Statement Extractor · {name} · {report.end}</footer></main></body></html>"""

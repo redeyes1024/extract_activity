@@ -242,8 +242,10 @@ in overlapping files are counted once per occurrence within the selected batch.
    earliest selected statement, which may be later than the account opening.
 4. **Value** compares the portfolio with its opening balance plus net deposits.
    **Returns** charts rolling one-year XIRR. Hover over a point for its value.
-   **Breakdown** compares the selected periods. **Statements** and **Activity**
-   show the amounts and dates used. **Review** explains gaps and discrepancies.
+   **Breakdown** compares the selected periods. **Growth composition** shows
+   how much of each period's growth came from reinvested income and how much
+   came from other changes in value. **Statements** and **Activity** show the
+   amounts and dates used. **Review** explains gaps and discrepancies.
 5. Choose **Save PDF**, **Save HTML** or **Save CSV**. Performance never reads
    a GnuCash book or generates import transactions.
 
@@ -272,6 +274,14 @@ are annualized too.
 - **Investment growth** equals closing value minus opening value minus
   deposits plus withdrawals. It includes reinvested income. Purchases using
   money already in the account and balanced fund switches add no new money.
+- **Growth composition** splits investment growth into **Reinvested income**
+  and **Other growth** (the remaining change in value). For example, if an
+  account gained $1,000 and reinvested $400, the chart shows 40% reinvested
+  income and 60% other growth. These percentages describe the gain itself.
+  Use XIRR to compare annual returns. For losses, zero growth or offsetting
+  gains and losses, compare the signed dollar amounts instead. Sun Life
+  shows only total growth. The performance CSV includes the amounts,
+  percentages and whether the split is estimated.
 - **1, 3 and 5 year XIRR** and **Since start XIRR** treat grants and employer
   payments as deposits. For an RESP, **XIRR with grants as benefit** leaves
   grants received during that period out of deposits, so their benefit is
@@ -283,9 +293,16 @@ are annualized too.
   The app checks deposits and withdrawals separately in the year-to-date
   columns on both sides of the gap. When these prove that no money entered
   or left the account during the gap, XIRR and growth remain available.
-  The value chart uses the next statement's opening balance. Activity and
-  reinvested income cover only the statements supplied. Add the missing PDF
-  for the full transaction history.
+  The value chart uses the next statement's opening balance.
+- **Growth composition** marks an estimated split with an asterisk when one
+  calendar quarter is missing between statements in the same year. After
+  checking cash flows, the app compares each fund's units and book cost
+  across the gap. It subtracts the later statement's reported reinvestments
+  from its closing book cost. If every fund matches and the later statement
+  has no other activity, it assumes no reinvestment during the gap. This
+  cannot rule out offsetting activity. If the checks fail, the split remains
+  unavailable. **Activity** always lists only supplied transactions. Add the
+  missing PDF to replace the estimate with the reported activity.
 - A dash means the app could not establish a return. Check the date range,
   missing statements, opening balances and deposit dates in **Review**.
   An incomplete interval blocks only the returns that need it.

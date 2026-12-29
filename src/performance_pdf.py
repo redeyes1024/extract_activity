@@ -9,9 +9,9 @@ gi.require_foreign("cairo")
 from gi.repository import Pango, PangoCairo
 
 if __package__:
-    from .performance_report import draw_chart
+    from .performance_report import draw_chart, draw_composition
 else:
-    from performance_report import draw_chart
+    from performance_report import draw_chart, draw_composition
 
 
 # US Letter, in points.
@@ -100,6 +100,17 @@ class Document:
         self.cr.restore()
         self.y += 244 * scale + 16
 
+    def composition(self):
+        if self.y + 186 > BOTTOM:
+            self.new_page()
+        self.y += self.text("Growth composition", LEFT, self.y, CONTENT, 13, INK, True) + 4
+        self.y += self.text(self.report.composition.note, LEFT, self.y, CONTENT, 8.5, MUTED) + 4
+        self.cr.save()
+        self.cr.translate(LEFT, self.y)
+        draw_composition(self.cr, self.report.composition, CONTENT, 138)
+        self.cr.restore()
+        self.y += 153
+
     def table(self, t):
         widths = [w * CONTENT / sum(t.widths) for w in t.widths]
         size = 8.5 if len(widths) <= 7 else 7.5
@@ -157,6 +168,7 @@ def write_pdf(report, stream):
     doc.intro()
     doc.chart(report.value)
     doc.table(report.breakdown)
+    doc.composition()
     doc.table(report.review)
     if doc.y + 300 > BOTTOM:
         doc.new_page()

@@ -22,7 +22,8 @@ class VisualReports(unittest.TestCase):
         start = date(2023, 12, 31)
         self.end = date(2024, 12, 31)
         events = (perf.Event(date(2024, 5, 6), "Personal", D(50), "Purchase <A> & B"),
-                  perf.Event(date(2024, 6, 6), "Federal", D(10), "Grant - 01"))
+                  perf.Event(date(2024, 6, 6), "Federal", D(10), "Grant - 01"),
+                  perf.Event(date(2024, 8, 1), "Reinvested", D(10), "Reinvested income"))
         a = perf.Period(start, self.end, D(100), D(185), events, self.source.name)
         b = perf.Period(self.end, date(2025, 12, 31), D(185), D(242), (), "later.pdf")
         self.portfolio = perf.Portfolio("Assets:Investments:Family & <Plan>", [a, b])
@@ -40,7 +41,8 @@ class VisualReports(unittest.TestCase):
         html = self.export("html").read_text()
         self.assertEqual(html.count("data:image/svg+xml;base64,"), 2)
         for value in ("Family &amp; &lt;Plan&gt;", "Purchase &lt;A&gt; &amp; B", "$185.00",
-                      "2024-12-31", "XIRR with grants as benefit", "25.00", "Federal"):
+                      "2024-12-31", "XIRR with grants as benefit", "25.00", "Federal",
+                      "Growth composition", "Other growth", "40.00%", "60.00%", "width:40.00%"):
             self.assertIn(value, html)
         for value in ("2025-12-31", "Unselected account", "private-statement", "<script", "http://", "https://"):
             self.assertNotIn(value, html)
@@ -50,7 +52,8 @@ class VisualReports(unittest.TestCase):
             text = "\n".join(p.extract_text() for p in pdf.pages)
             self.assertTrue(all(p.width == 612 and p.height == 792 for p in pdf.pages))
         for value in ("$185.00", "2024-12-31", "Family & <Plan>", "Grant - 01", "Portfolio value",
-                      "Rolling one-year returns", "Breakdown", "Review", "Statements", "Activity"):
+                      "Rolling one-year returns", "Breakdown", "Review", "Statements", "Activity",
+                      "Growth composition", "Other growth", "40.00%", "60.00%"):
             self.assertIn(value, text)
         for value in ("2025-12-31", "Unselected account", "private-statement"):
             self.assertNotIn(value, text)
@@ -83,7 +86,22 @@ class VisualReports(unittest.TestCase):
         self.assertIn("No complete year", text)
         self.assertIn("Employer", text)
         self.assertIn("No dated activity", text)
+        self.assertIn("Total only", text)
+        self.assertNotIn('class="mix"', text)
         self.assertEqual(text.count("data:image/svg+xml;base64,"), 1)
+
+    def test_incomplete_and_negative_composition_never_show_manufactured_percentages(self):
+        chart = report.Composition([
+            {"Period": "1 year", "Growth": D(-7), "Reinvested": D(3), "Other growth": D(-10)},
+            {"Period": "3 years", "Growth": D(0), "Reinvested": D(5), "Other growth": D(-5)},
+            {"Period": "5 years", "Growth": D(5), "Reinvested": D(8), "Other growth": D(-3)},
+            {"Period": "Since start", "Growth": D(70), "Reinvested": D(2)},
+        ], False)
+        self.assertEqual([row[1] for row in chart.rows],
+                         ["Net loss", "No net growth", "Offsetting loss", "Incomplete activity"])
+        self.assertEqual(chart.rows[-1][2], ("—", "—", "70.00"))
+        self.assertIn("-10.00", chart.describe())
+        self.assertNotIn("%", chart.describe())
 
     def test_reject_ambiguous_or_unsafe_save_and_preserve_existing_files(self):
         target = self.root / "report.pdf"

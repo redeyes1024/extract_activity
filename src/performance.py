@@ -22,6 +22,7 @@ REPORT_COLUMNS = [
     "Growth", "Personal", "Employer", "Grants", "Federal", "Quebec", "Other grants",
     "Transfers in", "Other inflows", "Withdrawals", "Reinvested", "Category", "Activity",
     "Amount", "Cash flow", "Status", "Details", "Source", "Duplicates skipped",
+    "Other growth", "Reinvested share %", "Other growth share %", "Growth composition",
 ]
 
 
@@ -101,6 +102,9 @@ class Period:
     plan_totals: tuple | None = None
     missing_dates: bool = False
     ytd: YearTotals | None = None
+    # Per fund (code, units, CAD book cost). Empty means insufficient evidence.
+    opening_funds: tuple = ()
+    closing_funds: tuple = ()
 
     @cached_property
     def totals(self):
@@ -127,6 +131,13 @@ class Period:
                 and after.deposits - before.deposits == self.deposits
                 and after.withdrawals - before.withdrawals == self.totals["Withdrawals"])
 
+    def supports_income_estimate(self, prev):
+        """Only bridge one missing calendar quarter, with matching per-fund balances."""
+        return (self.verifies_gap_after(prev) and bool(self.opening_funds)
+                and self.opening_funds == prev.closing_funds
+                and (prev.end.month, self.start.month) in ((3, 6), (6, 9))
+                and (prev.end + DAY).day == (self.start + DAY).day == 1)
+
 
 def percent(flows):
     return (xirr(flows) * 100).quantize(Decimal(".000001"), rounding=ROUND_HALF_UP)
@@ -141,12 +152,19 @@ def measure(periods, label, start):
     if not selected or selected[0].start != start:
         return dict(result, Details=f"Need coverage from the {start} close.")
     notes = []
+    can_split = True
+    estimated = False
     for prev, cur in zip(selected, selected[1:]):
         if prev.end != cur.start:
             if not cur.verifies_gap_after(prev):
                 return dict(result, Details=f"Missing statements after {prev.end} through {cur.start}.")
-            notes.append(f"RBC year-to-date totals confirm no deposits or withdrawals from "
-                         f"{prev.end + DAY} to {cur.start}. Reinvestments cover supplied statements only.")
+            gap = f"Missing {prev.end + DAY} to {cur.start}. RBC confirms no deposits or withdrawals."
+            if cur.supports_income_estimate(prev):
+                estimated = True
+                notes.append(gap + " Fund units and book costs support an estimate of zero reinvestments in the gap.")
+            else:
+                can_split = False
+                notes.append(gap + " Reinvestments cover supplied statements only.")
         elif prev.closing != cur.opening:
             return dict(result, Details=f"Balances disagree at {prev.end}.")
     opening = selected[0].opening
@@ -156,6 +174,14 @@ def measure(periods, label, start):
             result[key] = sum((p.totals[key] for p in selected), ZERO)
     result["Grants"] = sum(result[k] for k in GRANTS)
     result["Growth"] = result["Closing"] - opening - sum(p.net_added for p in selected)
+    if can_split and "Reinvested" in result:
+        result["Growth composition"] = "Estimated" if estimated else "From statements"
+        growth, income = result["Growth"], result["Reinvested"]
+        result["Other growth"] = growth - income
+        if growth > 0 and 0 <= income <= growth:
+            share = (income * 100 / growth).quantize(Decimal(".01"), rounding=ROUND_HALF_UP)
+            result["Reinvested share %"] = share
+            result["Other growth share %"] = 100 - share
     notes.extend(dict.fromkeys(p.note for p in selected if p.note))
     if any(p.missing_dates for p in selected):
         notes.insert(0, "Need website dates matching member and employer amounts for the full period.")
@@ -300,6 +326,45 @@ def rbc_event(row):
     return Event(date.fromisoformat(row["Date"]), category, abs(row["Value"]), text)
 
 
+def rbc_fund_balances(pages, positions, reinvest_only):
+    """Optional evidence for the growth split. Never create missing transactions."""
+    # The activity table shows units and market value, but only investment
+    # details give the ending book cost. Require one unambiguous fund table.
+    if any(not p.code or not p.closing for p in positions):
+        return (), ()
+    text = "\n".join(pages)
+    sections = re.findall(r"Your investment details with Royal Mutual Funds Inc\.(.*?)"
+                          r"Your investment activity with Royal Mutual Funds Inc\.", text, re.S | re.I)
+    if len(sections) != 1 or "BookCost" not in sections[0]:
+        return (), ()
+    money = r"(?:\d+|\d{1,3}(?:,\d{3})+)\.\d{2}"
+    units = r"(?:\d+|\d{1,3}(?:,\d{3})+)\.\d+"
+    matches = re.findall(rf"\((RBF\d+)\)\s*\n{units} +({units}) +{units} +({money}) +({money})$",
+                         sections[0], re.M)
+    totals = re.findall(rf"^Total +\$({money}) +\$({money})$", sections[0], re.M)
+    if len(matches) != len(positions) or len(totals) != 1:
+        return (), ()
+
+    def values(cells):
+        return tuple(Decimal(v.replace(",", "")) for v in cells)
+
+    funds = {code: values(cells) for code, *cells in matches}
+    if (len(funds) != len(positions) or set(funds) != {p.code for p in positions}
+            or values(totals[0]) != (sum(f[1] for f in funds.values()), sum(f[2] for f in funds.values()))):
+        return (), ()
+    opening, closing = [], []
+    for p in positions:
+        quantity, market, cost = funds[p.code]
+        if quantity != p.closing or market != p.closing_value or cost <= 0:
+            return (), ()
+        closing.append((p.code, quantity, cost))
+        # Undo only explicitly reported reinvestments in the later quarter.
+        # Purchases, switches, sales and cost adjustments need other evidence.
+        if reinvest_only and not p.capital_returns:
+            opening.append((p.code, p.opening, cost - sum(r["Value"] for r in p.records)))
+    return (tuple(sorted(opening)) if len(opening) == len(closing) else ()), tuple(sorted(closing))
+
+
 def rbc_period(pages, source, parse_pages, reconcile):
     positions = parse_pages(pages, source)
     summary = "\n".join(pages[:2])
@@ -345,7 +410,10 @@ def rbc_period(pages, source, parse_pages, reconcile):
     note = ""
     if any(e.category == "Other inflows" for e in events):
         note = "Internal contributions count as RBC inflows. Their funding source is unconfirmed."
-    period = Period(start, end, opening, closing, tuple(sorted(events)), source, note)
+    reinvest_only = not switches and all(e.category == "Reinvested" for e in events)
+    initial, final = rbc_fund_balances(pages, positions, reinvest_only)
+    period = Period(start, end, opening, closing, tuple(sorted(events)), source, note,
+                    opening_funds=initial, closing_funds=final)
     check_amount("Beginningaccountvalue", opening)
     check_amount("Amountin", period.deposits)
     check_amount("Amountout", -period.totals["Withdrawals"])

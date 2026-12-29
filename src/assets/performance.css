@@ -25,6 +25,13 @@ tr:nth-child(even) { background: #f4f8f9; }
 td:first-child, .num { white-space: nowrap; }
 .num { text-align: right; }
 .sub { padding-left: 28px; color: #59727d; }
+#composition { break-inside: avoid; }
+#composition th:nth-child(n+3) { text-align: right; }
+#composition td:nth-child(2) { width: 31%; min-width: 150px; color: #526b79; }
+.mix { background: #505eb0; border-radius: 4px; overflow: hidden; print-color-adjust: exact; }
+.mix div { height: 14px; background: #077568; }
+#composition small { display: block; color: #076c62; font-size: .9em; font-weight: 600; }
+#composition td:nth-child(4) small { color: #505eb0; }
 #Review { scroll-margin-top: 24px; }
 #Review th { background: #754115; }
 footer { border-top: 1px solid #c8dbdd; border-bottom: none; padding-top: 16px; margin-top: 30px; }

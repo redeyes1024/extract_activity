@@ -73,8 +73,25 @@ class Returns(unittest.TestCase):
         p = perf.Period(start, end, D(100), D(150), events, "a.pdf")
         r = perf.measure([p], "1 year", start)
         self.assertEqual((r["Personal"], r["Grants"], r["Reinvested"], r["Growth"]), (25, 8, 10, 17))
+        self.assertEqual(r["Other growth"], 7)
+        self.assertEqual((r["Reinvested share %"], r["Other growth share %"]), (D("58.82"), D("41.18")))
         self.assertGreater(r["With grants %"], r["XIRR %"])
         self.assertEqual(r["XIRR %"], perf.measure([replace(p, events=events[:-1])], "", start)["XIRR %"])
+
+    def test_composition_excludes_withdrawals_and_handles_losses_and_zero(self):
+        start, end = date(2024, 12, 31), date(2025, 12, 31)
+        events = (perf.Event(date(2025, 6, 30), "Withdrawals", D(10), "Withdrawal"),
+                  perf.Event(end, "Reinvested", D(5), "Income reinvested"))
+        for closing, other, share in [(80, -15, None), (90, -5, None), (93, -2, None),
+                                      (95, 0, D(100)), (105, 10, D("33.33"))]:
+            p = perf.Period(start, end, D(100), D(closing), events, "a.pdf")
+            row = perf.measure([p], "1 year", start)
+            self.assertEqual(row["Other growth"], other)
+            self.assertEqual(row.get("Reinvested share %"), share)
+            if share is None:
+                self.assertNotIn("Other growth share %", row)
+            else:
+                self.assertEqual(row["Other growth share %"] + share, 100)
 
 
 class MissingQuarter(unittest.TestCase):
@@ -96,6 +113,8 @@ class MissingQuarter(unittest.TestCase):
         row = pf.returns[self.after.end][0]
         self.assertEqual((row["Personal"], row["Growth"], row["Reinvested"]), (30, 13, 2))
         self.assertEqual(row["Status"], "Review")
+        self.assertNotIn("Other growth", row)
+        self.assertNotIn("Reinvested share %", row)
         self.assertIn("2025-07-01 to 2025-09-30", row["Details"])
         complete = perf.Period(self.before.end, self.after.start, D(125), D(130), (), "missing.pdf")
         full = perf.measure([self.before, complete, self.after], "1 year", self.start)
@@ -114,6 +133,58 @@ class MissingQuarter(unittest.TestCase):
             row = perf.measure([self.before, after], "Since start", self.start)
             self.assertNotIn("XIRR %", row)
             self.assertIn("Missing statements", row["Details"])
+
+    def test_matching_units_and_costs_allow_estimate_until_statement_arrives(self):
+        from src.performance_report import Composition
+        funds = (("RBF101", D(5), D(75)), ("RBF202", D(3), D(30)))
+        before = replace(self.before, closing_funds=funds)
+        after = replace(self.after, opening_funds=funds, ytd=before.ytd, events=self.after.events[1:])
+        row = perf.measure([before, after], "1 year", self.start)
+        self.assertEqual((row["Growth composition"], row["Status"]), ("Estimated", "Review"))
+        self.assertEqual((row["Growth"], row["Reinvested"], row["Other growth"]), (23, 2, 21))
+        self.assertEqual(row["Reinvested share %"], D("8.70"))
+        self.assertIn("Estimated split", Composition([row], False).describe())
+        self.assertIn("1 year *", Composition([row], False).describe())
+        actual = perf.Period(before.end, after.start, before.closing, after.opening,
+                             (perf.Event(date(2025, 8, 1), "Reinvested", D(1), "Reinvested"),), "added.pdf")
+        full = perf.measure([before, actual, after], "1 year", self.start)
+        self.assertEqual((full["Growth composition"], full["Status"]), ("From statements", "OK"))
+        self.assertEqual((full["Reinvested"], full["Other growth"]), (3, 20))
+        self.assertEqual(full["XIRR %"], row["XIRR %"])
+        self.assertNotIn("Estimated", Composition([full], False).describe())
+
+    def test_component_estimate_requires_each_fund_and_only_one_missing_quarter(self):
+        funds = (("RBF101", D(5), D(75)), ("RBF202", D(3), D(30)))
+        before = replace(self.before, closing_funds=funds)
+        after = replace(self.after, opening_funds=funds, ytd=before.ytd, events=self.after.events[1:])
+        for opening in ((), funds[:1], (("RBF101", D(6), D(75)), funds[1]),
+                        (("RBF101", D(5), D(74)), ("RBF202", D(3), D(31)))):
+            row = perf.measure([before, replace(after, opening_funds=opening)], "1 year", self.start)
+            self.assertIn("XIRR %", row)
+            self.assertNotIn("Other growth", row)
+        earlier = replace(before, end=date(2025, 3, 31))
+        self.assertNotIn("Other growth", perf.measure([earlier, after], "1 year", self.start))
+        withdrawal = replace(after, ytd=perf.YearTotals(D(100), D(21), D(1)))
+        self.assertNotIn("Growth", perf.measure([before, withdrawal], "1 year", self.start))
+
+    def test_fund_detail_costs_are_checked_per_fund_and_against_totals(self):
+        text = "\n".join(["Your investment details with Royal Mutual Funds Inc.", "Yourunit BookCost",
+                          "Example(RBF101)", "11.0000 10.000 12.0000 120.00 110.00",
+                          "Example(RBF202)", "20.0000 2.000 25.0000 50.00 40.00",
+                          "Total $170.00 $150.00", "Your investment activity with Royal Mutual Funds Inc."])
+        positions = [app.Position("a.pdf", "", "RBF101", "Example", D(9), D(10),
+                                  closing_value=D(120), records=[{"Value": D(10)}]),
+                     app.Position("a.pdf", "", "RBF202", "Example", D(2), D(2), closing_value=D(50))]
+        initial, final = perf.rbc_fund_balances([text], positions, True)
+        self.assertEqual(initial, (("RBF101", 9, 100), ("RBF202", 2, 40)))
+        self.assertEqual(final, (("RBF101", 10, 110), ("RBF202", 2, 40)))
+        for bad in [text.replace("$150.00", "$151.00"), text.replace("10.000 ", "11.000 "),
+                    text.replace("RBF101", "RBF202"), text.replace("50.00 40.00", "49.00 40.00"),
+                    text.replace("110.00", "unknown")]:
+            self.assertEqual(perf.rbc_fund_balances([bad], positions, True), ((), ()))
+        self.assertFalse(perf.rbc_fund_balances([text], positions, False)[0])
+        positions[0].capital_returns.append(("2025-12-01", D(1)))
+        self.assertFalse(perf.rbc_fund_balances([text], positions, True)[0])
 
     def test_account_columns_distinguish_blank_quarter_from_year_and_lifetime(self):
         # The extracted text looks like "Amountin 20.00 900.00" even though
